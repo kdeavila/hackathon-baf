@@ -90,6 +90,8 @@ const KNOWN_REJECTIONS: Array<[RegExp, string]> = [
   [/escrow not found|no escrow found/i, "No se encontró el escrow indicado."],
   [/amount cannot be (zero|equal to or less)/i, "El monto debe ser mayor que cero."],
   [/more than 50 milestones/i, "Un escrow admite como máximo 50 hitos."],
+  [/does not have the required asset/i, "Una de las wallets del escrow no tiene trustline de USDC. Debe agregarla antes de continuar."],
+  [/tx_bad_auth/i, "La transacción no fue firmada por la wallet autorizada para esta operación."],
 ];
 
 function readMessage(body: unknown): string | undefined {
@@ -111,12 +113,12 @@ export function errorFromTrustlessResponse(httpStatus: number, body: unknown): E
   if (httpStatus === 429) {
     return new EscrowError("RATE_LIMITED", "Se alcanzó el límite de solicitudes de Trustless Work. Intenta de nuevo en un minuto.", extra);
   }
+  const known = KNOWN_REJECTIONS.find(([pattern]) => upstreamMessage !== undefined && pattern.test(upstreamMessage));
+  if (known) return new EscrowError("ESCROW_REJECTED", known[1], extra);
+
   if (httpStatus === 400) {
     return new EscrowError("INVALID_REQUEST", "Trustless Work no aceptó los datos de la operación.", extra);
   }
-
-  const known = KNOWN_REJECTIONS.find(([pattern]) => upstreamMessage !== undefined && pattern.test(upstreamMessage));
-  if (known) return new EscrowError("ESCROW_REJECTED", known[1], extra);
 
   if (upstreamMessage && !/unexpected error/i.test(upstreamMessage)) {
     return new EscrowError("ESCROW_REJECTED", "El escrow rechazó la operación.", extra);

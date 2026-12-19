@@ -6,7 +6,8 @@
 // 1. Genera tres cuentas (fundación, organización, donante) y guarda sus claves
 //    secretas en .env.local. Solo imprime las direcciones públicas.
 // 2. Les da XLM de prueba con Friendbot.
-// 3. Abre la trustline de USDC en la organización (para recibir) y el donante.
+// 3. Abre la trustline de USDC en la fundación (Trustless Work la exige al rol
+//    de plataforma), la organización (para recibir) y el donante.
 // 4. Compra USDC de prueba para el donante en el mercado de testnet.
 import { BASE_FEE, Asset, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { STELLAR_NETWORK, USDC, appendEnv, fail, horizon, loadTestKeypairs, readEnvFile, usdcBalance } from "./entorno.mjs";
@@ -70,6 +71,7 @@ try {
     console.log(`${role.padEnd(12)} ${keypair.publicKey()}  (${await fundWithFriendbot(keypair.publicKey())})`);
   }
 
+  note("trustline USDC de la fundación", await ensureTrustline(keypairs.foundation));
   note("trustline USDC de la organización", await ensureTrustline(keypairs.organization));
   note("trustline USDC del donante", await ensureTrustline(keypairs.donor));
   note(`compra de ${DONOR_USDC} USDC de prueba para el donante`, await ensureDonorFunds(keypairs.donor));

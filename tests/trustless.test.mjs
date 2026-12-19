@@ -67,6 +67,14 @@ test("traduce los rechazos del contrato y conserva el mensaje original", async (
     assert.match(error.message, /wallet aprobadora/);
     return true;
   });
+
+  // Trustless Work informa la firma no autorizada con estado 400.
+  const badAuth = fakeFetch(400, { message: "Transaction rejected by Stellar: tx_bad_auth" });
+  await assert.rejects(createTrustlessClient({ apiKey: "k", fetchImpl: badAuth.fetchImpl }).sendTransaction("AAAA"), (error) => {
+    assert.equal(error.code, "ESCROW_REJECTED");
+    assert.match(error.message, /wallet autorizada/);
+    return true;
+  });
 });
 
 test("distingue clave rechazada, límite de solicitudes y fallos de red", async () => {

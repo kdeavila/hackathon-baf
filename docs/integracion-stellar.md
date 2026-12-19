@@ -11,14 +11,14 @@ Este documento distingue lo **comprobado** de lo **pendiente**. Nada marcado com
 | Versión, endpoints y esquemas de Trustless Work | Comprobado contra la documentación y el Swagger de testnet |
 | Acceso a Horizon, Soroban RPC y Friendbot de testnet | Comprobado desde el equipo de desarrollo |
 | Cliente HTTP `lib/trustless/client.ts` | Implementado, con pruebas unitarias (sin red) |
-| Adaptador `lib/trustless/escrow.ts` y rutas `/api/escrow/*` | Implementados; validación, errores y consulta a Horizon comprobados. Las llamadas a Trustless Work aún no se han ejecutado con una clave real |
+| Adaptador `lib/trustless/escrow.ts` y rutas `/api/escrow/*` | **Comprobados con transacciones reales** contra Trustless Work en testnet |
+| Flujo real en testnet (crear, donar, aprobar, liberar) | **Comprobado** (ver "Transacciones comprobadas") |
 | Cuentas de prueba, trustlines y USDC de testnet | **Comprobado con transacciones reales** (ver "Transacciones comprobadas") |
-| Flujo real en testnet (crear, donar, aprobar, liberar) | **Bloqueado**: falta la API key de Trustless Work |
 | Sello en Stellar (emitir, verificar, revocar) | **Comprobado con transacciones reales** a través de las rutas `/api/seals/*` |
 
-## Bloqueos
+## Requisitos de acceso
 
-1. **API key de Trustless Work (testnet).** Sin ella la API responde `401`. Solo la puede generar una persona conectando una wallet en <https://dapp.trustlesswork.com> → *Settings* → completar el perfil (el campo *Use Case* es obligatorio) → *API Keys* → *Testnet* → *Request API Key*. Se muestra una sola vez. Guardarla en `.env.local` como `TRUSTLESS_WORK_API_KEY`; nunca en Git ni en el chat.
+1. **API key de Trustless Work (testnet).** Sin ella la API responde `401`. Solo la puede generar una persona conectando una wallet (por ejemplo Albedo, que no requiere instalación) en <https://dapp.trustlesswork.com> → *Settings* → completar el perfil (el campo *Use Case* es obligatorio) → *API Keys* → *Testnet* → *Request API Key*. Se muestra una sola vez. Guardarla en `.env.local` como `TRUSTLESS_WORK_API_KEY`; nunca en Git ni en el chat.
 2. **Red con inspección TLS.** En redes corporativas Node rechaza el certificado (`SELF_SIGNED_CERT_IN_CHAIN`). Solución sin desactivar la verificación: `NODE_OPTIONS=--use-system-ca` (Node 22.15 o superior), que hace que Node confíe en los certificados instalados en Windows.
 
 ## Variables de entorno
@@ -82,15 +82,17 @@ Límite de la API: 50 solicitudes cada 60 segundos por clave.
 | `receiver` de cada hito | Organización (por defecto) | Nada; recibe los fondos |
 | Depositante | Cualquier donante | Su propia donación; no adquiere permisos |
 
-Reglas que afectan a la aplicación:
+Reglas que afectan a la aplicación, **comprobadas en testnet**:
 
-- Varios donantes pueden aportar al mismo escrow.
-- La fundación puede aprobar un hito aunque la organización no haya cambiado su estado.
-- Cada liberación paga solo el hito aprobado, menos la comisión del protocolo (0,3 % según la documentación).
-- El `receiver` debe tener **trustline** de USDC antes de liberar; de lo contrario la liberación falla.
+- Varios aportes pueden entrar al mismo escrow (se hicieron dos donaciones).
+- La fundación puede aprobar un hito aunque la organización no haya cambiado su estado; reportar evidencia es opcional.
+- **Liberación parcial: sí es posible.** Con el escrow financiado solo hasta el monto del primer hito (5 de 10 USDC) se liberó ese hito. No hace falta alcanzar toda la meta antes del primer desembolso; exigirlo sería una regla de la aplicación, no del contrato.
+- Cada liberación paga solo el hito aprobado, menos la comisión del protocolo de 0,3 %: por un hito de 5 USDC la organización recibió 4.985.
+- No se puede liberar un hito sin aprobar ni liberar dos veces el mismo hito: el contrato lo rechaza.
+- Una cuenta sin el rol no puede aprobar: la red rechaza la firma (`tx_bad_auth`).
+- El `receiver` debe tener **trustline** de USDC antes de liberar.
+- La wallet de la fundación también necesita **trustline de USDC**: Trustless Work la exige al rol `platformAddress` al crear el escrow, aunque la comisión de plataforma sea 0 %.
 - Los hitos se numeran **desde cero** en el contrato. En la base de datos `milestones.position` empieza en 1: `milestoneIndex = position - 1`.
-
-Pendiente de comprobar en testnet: si liberar el primer hito exige que el escrow tenga toda la meta o solo el monto de ese hito. La documentación es ambigua; se documentará el resultado real.
 
 ## Montos
 
@@ -372,7 +374,7 @@ node --use-system-ca scripts/stellar/flujo-escrow-testnet.mjs http://localhost:3
 
 1. Genera tres cuentas —fundación, organización y donante— y guarda sus claves secretas en `.env.local` como `STELLAR_TEST_FOUNDATION_SECRET`, `STELLAR_TEST_ORGANIZATION_SECRET` y `STELLAR_TEST_DONOR_SECRET`. Solo imprime las direcciones públicas.
 2. Les da XLM de prueba con Friendbot.
-3. Abre la trustline de USDC en la organización y en el donante.
+3. Abre la trustline de USDC en la fundación, la organización y el donante.
 4. Compra 20 USDC de prueba para el donante en el mercado de testnet (no requiere el faucet de Circle).
 5. Si no existe, define `RENOVA_FOUNDATION_PUBLIC_KEY` con la cuenta de fundación de prueba.
 
@@ -389,7 +391,7 @@ Las claves `STELLAR_TEST_*_SECRET` son exclusivas de testnet, las usa solo este 
 
 ### Probar desde el navegador
 
-Las transacciones de `approve` y `release` deben firmarse con la wallet cuya dirección está en `RENOVA_FOUNDATION_PUBLIC_KEY`. Para la demo hay dos opciones: poner en esa variable la dirección de la wallet real de la fundación en testnet (los escrows nuevos la usarán), o importar en Freighter la cuenta de fundación de prueba. La organización que recibe necesita trustline de USDC y el donante necesita USDC de testnet.
+Las transacciones de `approve` y `release` deben firmarse con la wallet cuya dirección está en `RENOVA_FOUNDATION_PUBLIC_KEY`. Para la demo hay dos opciones: poner en esa variable la dirección de la wallet real de la fundación en testnet (los escrows nuevos la usarán), o importar en Freighter la cuenta de fundación de prueba. La fundación y la organización que recibe necesitan trustline de USDC, y el donante necesita USDC de testnet.
 
 ## Transacciones comprobadas
 
@@ -422,9 +424,22 @@ Ejecutado con `flujo-sello-testnet.mjs` a través de `/api/seals/*`, con la cuen
 
 Entre ambos pasos la verificación respondió `valid` para la organización, `mismatch` al presentar otra wallet, y la revocación firmada por la cuenta del donante fue rechazada por la red.
 
-### Flujo de escrow
+### Flujo de escrow (19 de diciembre de 2026)
 
-Pendiente: se ejecutará y se registrará aquí cuando exista la API key. Hasta entonces **no hay ninguna creación, donación, aprobación ni liberación real que mostrar**.
+Ejecutado con `flujo-escrow-testnet.mjs` a través de `/api/escrow/*`. Escrow: [`CDQRXXH7VSIQEGIFIFOWZ5QQ6OYJD5I4U2OFIDQCGQ3VTXPKYYM5OVHL`](https://stellar.expert/explorer/testnet/contract/CDQRXXH7VSIQEGIFIFOWZ5QQ6OYJD5I4U2OFIDQCGQ3VTXPKYYM5OVHL), con hitos de 5, 2.5 y 2.5 USDC de prueba.
+
+| Paso | Firma | Ledger | Transacción |
+|---|---|---|---|
+| Crear escrow | Fundación | 6336350 | [d4b39abed840…](https://stellar.expert/explorer/testnet/tx/d4b39abed8400e07c8b7899b007c9f2ce4a1e73e4613427691142c9138d5bd74) |
+| Donación 1 (3 USDC) | Donante | 6336353 | [27afb0d83d9b…](https://stellar.expert/explorer/testnet/tx/27afb0d83d9bf7ac28acf2485144ad9a80c8e20cdc541e4b5488829b4c317774) |
+| Donación 2 (2 USDC) | Donante | 6336355 | [a4e1ea74f614…](https://stellar.expert/explorer/testnet/tx/a4e1ea74f614c99ed060e1c6bfac9c64c4a56412deea76ad5815dcaee41a28db) |
+| Evidencia del hito 0 | Organización | 6336357 | [a9c93e7ca38e…](https://stellar.expert/explorer/testnet/tx/a9c93e7ca38eea73fad856c63b4deec19660b409e83a9604471321b5082fb473) |
+| Aprobar hito 0 | Fundación | 6336358 | [d794223c84f5…](https://stellar.expert/explorer/testnet/tx/d794223c84f55d5d7b51c5c424af2d0eaaddd58fdfa6b88066caaf609bdfc1aa) |
+| Liberar hito 0 | Fundación | 6336360 | [87ac0af7f47e…](https://stellar.expert/explorer/testnet/tx/87ac0af7f47ebfb3d14b48accb56ec42f07bf05d597cf062bbf456be125db4d5) |
+
+Resultado: el saldo del escrow pasó de 5 a 0 USDC, el hito 0 quedó aprobado y liberado, y la organización recibió 4.985 USDC (comprobado en su cuenta en Horizon). Antes de donar, una aprobación firmada con la cuenta del donante fue rechazada por la red. La trustline de USDC de la fundación se abrió en [e722f68627b0…](https://stellar.expert/explorer/testnet/tx/e722f68627b0d0d671e689a8c2d2a68b5af47f260b1be09978a3cb73df623544).
+
+Es una ejecución de prueba con cuentas de prueba. Las pantallas de la aplicación todavía no están conectadas a estas rutas: ninguna campaña de la aplicación tiene aún un escrow real asociado.
 
 ## Pruebas
 
