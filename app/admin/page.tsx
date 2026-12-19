@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/browser";
 
 type Organization = { id: string; name: string; status: string; created_at: string };
 type Campaign = { id: string; title: string; status: string; target_cop: number; organization_id: string; escrow_contract_id: string | null };
+type Evidence = { id: string; milestone_id: string; storage_path: string; created_at: string };
+type Milestone = { id: string; description: string; campaign_id: string };
 type Filter = "all" | "pending" | "active" | "revoked";
 const labels: Record<string, string> = { pending: "Pendiente", active: "Habilitada", revoked: "Revocada" };
 const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
@@ -13,6 +15,10 @@ const currency = new Intl.NumberFormat("es-CO", { style: "currency", currency: "
 export default function AdminPage() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [evidence, setEvidence] = useState<Evidence[]>([]);
+  const [milestones, setMilestones] = useState<Milestone[]>([]);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [fileUrls, setFileUrls] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("Comprobando acceso…");
   const [authorized, setAuthorized] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -26,13 +32,17 @@ export default function AdminPage() {
       const { data: isAdmin, error: adminError } = await supabase.rpc("is_foundation_admin");
       if (adminError) throw adminError;
       if (!isAdmin) { setAuthorized(false); setMessage("Esta cuenta no tiene acceso al panel de la fundación."); return; }
-      const [orgResult, campaignResult] = await Promise.all([
+      const [orgResult, campaignResult, evidenceResult, milestoneResult] = await Promise.all([
         supabase.from("organizations").select("id,name,status,created_at").order("created_at", { ascending: false }),
         supabase.from("campaigns").select("id,title,status,target_cop,organization_id,escrow_contract_id").order("created_at", { ascending: false }),
+        supabase.from("evidence").select("id,milestone_id,storage_path,created_at").eq("status", "pending").order("created_at"),
+        supabase.from("milestones").select("id,description,campaign_id"),
       ]);
-      if (orgResult.error || campaignResult.error) throw orgResult.error ?? campaignResult.error;
+      if (orgResult.error || campaignResult.error || evidenceResult.error || milestoneResult.error) throw orgResult.error ?? campaignResult.error ?? evidenceResult.error ?? milestoneResult.error;
       setOrganizations(orgResult.data ?? []);
       setCampaigns(campaignResult.data ?? []);
+      setEvidence(evidenceResult.data ?? []);
+      setMilestones(milestoneResult.data ?? []);
       setAuthorized(true);
       setMessage("");
     } catch { setMessage("No fue posible cargar el panel. Comprueba la conexión y vuelve a intentarlo."); }
@@ -51,6 +61,28 @@ export default function AdminPage() {
     finally { setBusy(null); }
   }
 
+  async function showFile(item: Evidence) {
+    setBusy(item.id);
+    setMessage("");
+    try {
+      const { data, error } = await createClient().storage.from("evidencias").createSignedUrl(item.storage_path, 60);
+      if (error || !data) throw error ?? new Error("Archivo no disponible");
+      setFileUrls((current) => ({ ...current, [item.id]: data.signedUrl }));
+    } catch { setMessage("No fue posible abrir el archivo de evidencia."); }
+    finally { setBusy(null); }
+  }
+
+  async function review(item: Evidence, decision: "approved" | "rejected") {
+    setBusy(item.id);
+    setMessage("");
+    try {
+      const { error } = await createClient().rpc("review_evidence", { p_evidence_id: item.id, p_decision: decision, p_note: notes[item.id] || null });
+      if (error) throw error;
+      await load();
+    } catch { setMessage("No fue posible registrar la revisión. Actualiza la página e inténtalo de nuevo."); }
+    finally { setBusy(null); }
+  }
+
   const visible = useMemo(() => filter === "all" ? organizations : organizations.filter((org) => org.status === filter), [filter, organizations]);
   const pending = organizations.filter((org) => org.status === "pending").length;
   const active = organizations.filter((org) => org.status === "active").length;
@@ -64,6 +96,7 @@ export default function AdminPage() {
       <nav aria-label="Navegación del panel" className="mt-8 flex flex-wrap gap-2 lg:mt-14 lg:flex-col">
         <a href="#resumen" className="rounded-lg bg-white/15 px-4 py-3 text-sm font-semibold">Resumen</a>
         <a href="#organizaciones" className="rounded-lg px-4 py-3 text-sm text-emerald-50 hover:bg-white/10">Organizaciones</a>
+        <a href="#evidencias" className="rounded-lg px-4 py-3 text-sm text-emerald-50 hover:bg-white/10">Evidencias</a>
         <a href="#campanas" className="rounded-lg px-4 py-3 text-sm text-emerald-50 hover:bg-white/10">Campañas</a>
         <Link href="/organizacion" className="rounded-lg px-4 py-3 text-sm text-emerald-50 hover:bg-white/10">Vista de organización</Link>
       </nav>
@@ -88,6 +121,18 @@ export default function AdminPage() {
         <section id="campanas" className="mt-8 scroll-mt-6 rounded-xl border border-[#d6e2da] bg-white">
           <div className="border-b border-[#e3ebe5] p-6"><h2 className="text-xl font-bold">Campañas recientes</h2><p className="mt-1 text-sm text-[#526d5e]">Consulta los proyectos registrados y el estado de su financiación.</p></div>
           {campaigns.length === 0 ? <p className="p-6 text-sm text-[#526d5e]">Todavía no hay campañas registradas.</p> : <ul className="divide-y divide-[#e3ebe5]">{campaigns.map((campaign) => <li key={campaign.id} className="flex flex-wrap items-center justify-between gap-3 px-6 py-5"><div><Link href={`/campanas/${campaign.id}`} className="font-semibold text-emerald-800 underline underline-offset-4">{campaign.title}</Link><p className="mt-1 text-sm text-[#526d5e]">{organizations.find((org) => org.id === campaign.organization_id)?.name ?? "Organización"} · {campaign.status === "draft" ? "Borrador" : campaign.status}</p></div><div className="text-right"><p className="font-semibold">{currency.format(campaign.target_cop)} COP</p><p className="mt-1 text-xs text-[#526d5e]">{campaign.escrow_contract_id ? "Escrow asociado" : "Escrow pendiente"}</p></div></li>)}</ul>}
+        </section>
+        <section id="evidencias" className="mt-8 scroll-mt-6 rounded-xl border border-[#d6e2da] bg-white">
+          <div className="border-b border-[#e3ebe5] p-6"><h2 className="text-xl font-bold">Evidencias por revisar</h2><p className="mt-1 text-sm text-[#526d5e]">Revisa el archivo y registra tu decisión. Aprobar no libera fondos automáticamente.</p></div>
+          {evidence.length === 0 ? <p className="p-6 text-sm text-[#526d5e]">No hay evidencias pendientes.</p> : <ul className="divide-y divide-[#e3ebe5]">{evidence.map((item) => {
+            const milestone = milestones.find((entry) => entry.id === item.milestone_id);
+            const campaign = campaigns.find((entry) => entry.id === milestone?.campaign_id);
+            return <li key={item.id} className="space-y-4 p-6"><div><p className="font-semibold">{milestone?.description ?? "Hito"}</p><p className="mt-1 text-sm text-[#526d5e]">{campaign?.title ?? "Campaña"}</p></div>
+              <div className="flex flex-wrap gap-4">{fileUrls[item.id] && <a href={fileUrls[item.id]} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-emerald-800 underline">Abrir archivo privado</a>}<button disabled={busy !== null} onClick={() => showFile(item)} className="text-sm font-semibold text-emerald-800 underline">{fileUrls[item.id] ? "Renovar enlace (válido 60 segundos)" : "Preparar enlace del archivo"}</button></div>
+              <label className="block text-sm font-semibold">Observación para la organización (opcional)<textarea value={notes[item.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [item.id]: event.target.value }))} rows={2} className="mt-2 w-full rounded-lg border border-[#bed1c3] p-3 font-normal" /></label>
+              <div className="flex flex-wrap gap-3"><button disabled={busy !== null} onClick={() => review(item, "approved")} className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Aprobar evidencia</button><button disabled={busy !== null} onClick={() => review(item, "rejected")} className="rounded-lg border border-[#bed1c3] px-4 py-2 text-sm font-semibold disabled:opacity-50">Solicitar corrección</button></div>
+            </li>;
+          })}</ul>}
         </section>
         <p className="mt-6 text-xs leading-5 text-[#526d5e]">Los valores provienen de los registros de la plataforma. Las donaciones y liberaciones se mostrarán cuando la integración de Stellar esté conectada.</p>
       </div>
