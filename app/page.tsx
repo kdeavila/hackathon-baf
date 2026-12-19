@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Home() {
   return (
     <main className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center gap-6 px-6 py-16">
@@ -14,6 +16,9 @@ export default function Home() {
       <p className="text-sm text-zinc-500">
         Prototipo para Stellar Testnet. Las funciones de donación aún no están disponibles.
       </p>
+      <Link href="/campanas/nueva" className="w-fit rounded bg-emerald-800 px-5 py-3 font-semibold text-white hover:bg-emerald-900">
+        Explorar ejemplo de campaña
+      </Link>
     </main>
   );
 }
