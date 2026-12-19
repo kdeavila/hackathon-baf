@@ -19,6 +19,7 @@ export default function Home() {
       <Link href="/campanas/nueva" className="w-fit rounded bg-emerald-800 px-5 py-3 font-semibold text-white hover:bg-emerald-900">
         Explorar ejemplo de campaña
       </Link>
+      <Link href="/ingresar" className="w-fit font-semibold text-emerald-800 underline">Ingresar a mi cuenta</Link>
     </main>
   );
 }
