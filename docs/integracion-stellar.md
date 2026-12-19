@@ -11,7 +11,7 @@ Este documento distingue lo **comprobado** de lo **pendiente**. Nada marcado com
 | Versión, endpoints y esquemas de Trustless Work | Comprobado contra la documentación y el Swagger de testnet |
 | Acceso a Horizon, Soroban RPC y Friendbot de testnet | Comprobado desde el equipo de desarrollo |
 | Cliente HTTP `lib/trustless/client.ts` | Implementado, con pruebas unitarias (sin red) |
-| Rutas `/api/escrow/*` | En construcción |
+| Adaptador `lib/trustless/escrow.ts` y rutas `/api/escrow/*` | Implementados; validación, errores y consulta a Horizon comprobados. Las llamadas a Trustless Work aún no se han ejecutado con una clave real |
 | Flujo real en testnet (crear, donar, aprobar, liberar) | **Bloqueado**: falta la API key de Trustless Work |
 | Sello en Stellar | Secundario, sin iniciar |
 
@@ -19,6 +19,18 @@ Este documento distingue lo **comprobado** de lo **pendiente**. Nada marcado com
 
 1. **API key de Trustless Work (testnet).** Sin ella la API responde `401`. Solo la puede generar una persona conectando una wallet en <https://dapp.trustlesswork.com> → *Settings* → completar el perfil (el campo *Use Case* es obligatorio) → *API Keys* → *Testnet* → *Request API Key*. Se muestra una sola vez. Guardarla en `.env.local` como `TRUSTLESS_WORK_API_KEY`; nunca en Git ni en el chat.
 2. **Red con inspección TLS.** En redes corporativas Node rechaza el certificado (`SELF_SIGNED_CERT_IN_CHAIN`). Solución sin desactivar la verificación: `NODE_OPTIONS=--use-system-ca` (Node 22.15 o superior), que hace que Node confíe en los certificados instalados en Windows.
+
+## Variables de entorno
+
+Van en `.env.local` (ignorado por Git). Ninguna lleva el prefijo `NEXT_PUBLIC_`: solo las lee el servidor.
+
+| Variable | Obligatoria | Contenido |
+|---|---|---|
+| `TRUSTLESS_WORK_API_KEY` | Sí | Clave V1 de testnet de Trustless Work. **Secreta** |
+| `RENOVA_FOUNDATION_PUBLIC_KEY` | Sí | Dirección pública (`G...`) de la wallet de la fundación. No es secreta, pero define quién aprueba y libera |
+| `NODE_OPTIONS=--use-system-ca` | Solo en redes con inspección TLS | Se define en la terminal antes de `npm run dev`, no en `.env.local` |
+
+Si falta alguna de las dos primeras, las rutas responden `503` con `CONFIG_MISSING`.
 
 ## La idea en palabras sencillas
 
@@ -125,9 +137,117 @@ client.getBalances(addresses: string[]): Promise<EscrowBalance[]>
 
 Los tipos de cada carga están en `lib/trustless/types.ts`.
 
+## Contrato con la aplicación
+
+La aplicación puede usar las rutas HTTP o llamar directamente las funciones de `lib/trustless/escrow.ts` desde código de servidor. Ambas hacen lo mismo y validan igual.
+
+### Flujo de cada operación
+
+```text
+navegador  → POST /api/escrow/<operación>     → { unsignedXdr, signer, txHash, ... }
+navegador  → la wallet de `signer` firma `unsignedXdr` (red: testnet)
+navegador  → POST /api/escrow/submit { signedXdr } → { status, txHash, explorerUrl, ... }
+```
+
+Hasta que `submit` responde `confirmed`, **no ha ocurrido nada en Stellar**. Preparar una transacción no es un movimiento.
+
+### Rutas
+
+| Método y ruta | Cuerpo | Quién firma | Función equivalente |
+|---|---|---|---|
+| `POST /api/escrow/create` | `CreateEscrowInput` | `signer` del cuerpo | `prepareCreateEscrow(input, deps)` |
+| `POST /api/escrow/fund` | `{ contractId, donorAddress, amount }` | Donante | `prepareFundEscrow(input, deps)` |
+| `POST /api/escrow/evidence` | `{ contractId, milestoneIndex, organizationAddress, evidenceRef, status? }` | Organización | `prepareMilestoneEvidence(input, deps)` |
+| `POST /api/escrow/approve` | `{ contractId, milestoneIndex }` | Fundación | `prepareApproveMilestone(input, deps)` |
+| `POST /api/escrow/release` | `{ contractId, milestoneIndex }` | Fundación | `prepareReleaseMilestone(input, deps)` |
+| `POST /api/escrow/submit` | `{ signedXdr }` | — | `submitSignedTransaction(input, deps)` |
+| `GET /api/escrow/{contractId}` | — | — | `getEscrowState(contractId, deps)` |
+| `GET /api/escrow/transactions/{hash}` | — | — | `findTransaction(hash)` |
+
+`deps` se obtiene con `loadEscrowDeps()`, que lee las variables de entorno del servidor.
+
+En `approve` y `release` el servidor usa siempre la wallet de la fundación configurada en `RENOVA_FOUNDATION_PUBLIC_KEY`; el navegador no puede indicar otra. Además el contrato rechaza cualquier firma que no sea la de ese rol.
+
+### Tipos
+
+```ts
+type CreateEscrowInput = {
+  campaignId: string;            // letras, números, - y _ (máx. 64). Público en la red
+  title: string;                 // máx. 120. Público en la red
+  description: string;           // máx. 500. Público en la red
+  organizationAddress: string;   // G...: reporta avances y recibe los fondos por defecto
+  signer: string;                // G...: firma y paga la creación
+  milestones: Array<{
+    description: string;         // máx. 200. Público en la red
+    amount: string;              // "2.5" = 2.5 USDC
+    receiver?: string;           // G...: si este hito lo recibe otra cuenta
+  }>;                            // entre 1 y 50
+};
+
+type PreparedTransaction = {
+  operation: "create" | "fund" | "evidence" | "approve" | "release";
+  network: "testnet";
+  signer: string;       // cuenta que debe firmar en su wallet
+  unsignedXdr: string;  // lo que se entrega a la wallet
+  txHash: string;       // hash que tendrá si se firma sin modificarla
+  contractId?: string;  // ausente en "create"
+};
+
+type SubmittedTransaction = {
+  status: "confirmed" | "pending";
+  txHash: string;
+  explorerUrl: string;  // enlace verificable en stellar.expert
+  ledger?: number;      // solo si está confirmada
+  contractId?: string;  // solo al crear: guardar en campaigns.escrow_contract_id
+};
+
+type EscrowState = {
+  contractId: string;
+  network: "testnet";
+  asset: { code: string; issuer: string };
+  title: string;
+  campaignId: string;
+  target: string;          // suma de los hitos
+  balance: string | null;  // saldo actual del contrato
+  released: string;        // suma de los hitos liberados
+  roles: { approver: string | null; releaseSigner: string | null; serviceProvider: string | null };
+  milestones: Array<{
+    index: number;         // desde cero
+    description: string;
+    amount: string | null;
+    status: string;
+    evidence: string;
+    receiver: string | null;
+    approved: boolean;
+    released: boolean;
+    disputed: boolean;
+  }>;
+  explorerUrl: string;
+};
+```
+
+`GET /api/escrow/transactions/{hash}` responde `{ status, txHash, explorerUrl, ledger?, createdAt? }`.
+
+### Estados que la interfaz debe distinguir
+
+| Estado | Origen | Qué mostrar |
+|---|---|---|
+| Preparada | Respuesta de `create`, `fund`, `approve`, `release` | "Pendiente de firma". No es un movimiento |
+| `pending` | `submit` | "Enviada, sin confirmar". Consultar `transactions/{hash}` |
+| `confirmed` | `submit` o `transactions/{hash}` | Movimiento real, con enlace `explorerUrl` |
+| `failed` | `transactions/{hash}` o error `TRANSACTION_FAILED` | La red la procesó y no tuvo efecto |
+| `not_found` | `transactions/{hash}` | La red no conoce ese hash (todavía) |
+
+### Límites conocidos
+
+- **Las rutas aún no verifican la sesión del usuario.** Autorizan por configuración del servidor y por la firma que exige el contrato, pero cualquiera puede pedir que se prepare una transacción. Antes de publicar, la aplicación debe exigir sesión (fundación para `approve` y `release`; organización habilitada para `create`).
+- `submit` solo reenvía transacciones firmadas que invocan un contrato en testnet.
+- Título, descripciones, `campaignId` y `evidenceRef` quedan **públicos y permanentes** en la red. No deben contener datos personales ni rutas de archivos privados; `evidenceRef` debe ser un identificador opaco.
+- Cada consulta de estado gasta dos solicitudes del límite de 50 por minuto. No consultar en bucle.
+
 ## Errores
 
-Todas las funciones lanzan `EscrowError` (`lib/trustless/errors.ts`). Las rutas responderán con este cuerpo y el estado HTTP indicado:
+Todas las funciones lanzan `EscrowError` (`lib/trustless/errors.ts`). Las rutas responden con este cuerpo y el estado HTTP indicado:
 
 ```json
 {

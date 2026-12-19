@@ -259,7 +259,7 @@ export async function submitSignedTransaction(input: { signedXdr: string }, deps
 
   // Trustless Work puede responder con error aunque la transacción haya llegado a la red.
   const lookup = sendError
-    ? await waitForTransaction(summary.hash, { ...waitOptions, attempts: 2 }).catch(() => ({ status: "pending" as const }))
+    ? await waitForTransaction(summary.hash, { ...waitOptions, attempts: 2 }).catch(() => ({ status: "not_found" as const }))
     : await waitForTransaction(summary.hash, waitOptions);
 
   if (lookup.status === "failed") {
@@ -268,10 +268,10 @@ export async function submitSignedTransaction(input: { signedXdr: string }, deps
       upstreamMessage: sendError instanceof EscrowError ? sendError.upstreamMessage : undefined,
     });
   }
-  if (lookup.status === "pending" && sendError) throw sendError;
+  if (lookup.status === "not_found" && sendError) throw sendError;
 
   return {
-    status: lookup.status,
+    status: lookup.status === "confirmed" ? "confirmed" : "pending",
     txHash: summary.hash,
     explorerUrl: transactionUrl(summary.hash),
     ...(lookup.status === "confirmed" ? { ledger: lookup.ledger } : {}),

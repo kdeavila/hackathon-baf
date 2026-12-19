@@ -11,11 +11,11 @@ export type TransactionSummary = {
   signatures: number;
 };
 
-/** Resultado de buscar una transacción en la red; "pending" significa que aún no aparece. */
+/** Resultado de buscar una transacción en la red; "not_found" significa que (aún) no aparece. */
 export type TransactionLookup =
   | { status: "confirmed"; ledger: number; createdAt: string }
   | { status: "failed"; ledger: number; createdAt: string }
-  | { status: "pending" };
+  | { status: "not_found" };
 
 /** Decodifica una transacción de testnet. El hash solo depende del contenido, no de las firmas. */
 export function readTransaction(xdr: unknown, field = "signedXdr"): TransactionSummary {
@@ -64,7 +64,7 @@ export async function findTransaction(hash: string, fetchImpl: typeof fetch = fe
     const reason = cause instanceof Error ? cause.message : "sin detalle";
     throw new EscrowError("NETWORK_ERROR", "No fue posible consultar Stellar.", { upstreamMessage: reason, txHash: hash });
   }
-  if (response.status === 404) return { status: "pending" };
+  if (response.status === 404) return { status: "not_found" };
   if (!response.ok) {
     throw new EscrowError("UPSTREAM_ERROR", "Stellar no respondió la consulta de la transacción.", { txHash: hash });
   }
@@ -76,7 +76,7 @@ export async function findTransaction(hash: string, fetchImpl: typeof fetch = fe
   };
 }
 
-/** Espera unos segundos a que la transacción aparezca; si no aparece devuelve "pending". */
+/** Espera unos segundos a que la transacción aparezca; si no aparece devuelve "not_found". */
 export async function waitForTransaction(
   hash: string,
   options: { attempts?: number; delayMs?: number; fetchImpl?: typeof fetch } = {},
@@ -85,8 +85,8 @@ export async function waitForTransaction(
   const delayMs = options.delayMs ?? 1_500;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     const result = await findTransaction(hash, options.fetchImpl);
-    if (result.status !== "pending") return result;
+    if (result.status !== "not_found") return result;
     if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  return { status: "pending" };
+  return { status: "not_found" };
 }
