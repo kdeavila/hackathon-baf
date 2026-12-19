@@ -12,6 +12,7 @@ Este documento distingue lo **comprobado** de lo **pendiente**. Nada marcado com
 | Acceso a Horizon, Soroban RPC y Friendbot de testnet | Comprobado desde el equipo de desarrollo |
 | Cliente HTTP `lib/trustless/client.ts` | Implementado, con pruebas unitarias (sin red) |
 | Adaptador `lib/trustless/escrow.ts` y rutas `/api/escrow/*` | Implementados; validación, errores y consulta a Horizon comprobados. Las llamadas a Trustless Work aún no se han ejecutado con una clave real |
+| Cuentas de prueba, trustlines y USDC de testnet | **Comprobado con transacciones reales** (ver "Transacciones comprobadas") |
 | Flujo real en testnet (crear, donar, aprobar, liberar) | **Bloqueado**: falta la API key de Trustless Work |
 | Sello en Stellar | Secundario, sin iniciar |
 
@@ -273,10 +274,80 @@ Todas las funciones lanzan `EscrowError` (`lib/trustless/errors.ts`). Las rutas 
 
 `message` está en español y puede mostrarse. `upstreamMessage` es el texto original y sirve para diagnóstico.
 
+## Cómo probar el flujo real en testnet
+
+Requisitos: Node 22.12 o superior (probado con Node 24) y `npm install`.
+
+```bash
+# 1. Crear y preparar las cuentas de prueba (no necesita la API key)
+node --use-system-ca scripts/stellar/preparar-cuentas-testnet.mjs
+
+# 2. Agregar a .env.local la clave de Trustless Work
+#    TRUSTLESS_WORK_API_KEY=...
+
+# 3. Levantar la aplicación en otra terminal
+#    PowerShell:  $env:NODE_OPTIONS="--use-system-ca"; npm run dev
+#    bash:        NODE_OPTIONS=--use-system-ca npm run dev
+
+# 4. Ejecutar el flujo completo contra las rutas de la aplicación
+node --use-system-ca scripts/stellar/flujo-escrow-testnet.mjs http://localhost:3000
+```
+
+`--use-system-ca` solo hace falta en redes con inspección TLS; en otras redes puede omitirse.
+
+### Qué hace cada script
+
+`preparar-cuentas-testnet.mjs` (se puede repetir; solo hace lo que falte):
+
+1. Genera tres cuentas —fundación, organización y donante— y guarda sus claves secretas en `.env.local` como `STELLAR_TEST_FOUNDATION_SECRET`, `STELLAR_TEST_ORGANIZATION_SECRET` y `STELLAR_TEST_DONOR_SECRET`. Solo imprime las direcciones públicas.
+2. Les da XLM de prueba con Friendbot.
+3. Abre la trustline de USDC en la organización y en el donante.
+4. Compra 20 USDC de prueba para el donante en el mercado de testnet (no requiere el faucet de Circle).
+5. Si no existe, define `RENOVA_FOUNDATION_PUBLIC_KEY` con la cuenta de fundación de prueba.
+
+`flujo-escrow-testnet.mjs` usa las rutas HTTP igual que lo haría el navegador y firma con las cuentas de prueba en lugar de una wallet:
+
+1. Crea el escrow con tres hitos de 5, 2.5 y 2.5 USDC (ilustran $500.000, $250.000 y $250.000 COP; no son una conversión).
+2. Intenta aprobar un hito firmando con el donante y exige que la red lo rechace.
+3. Hace dos donaciones (3 y 2 USDC).
+4. La organización registra una referencia de evidencia; la fundación aprueba el hito 0.
+5. Libera el hito 0 con el escrow financiado solo hasta ese hito. Si la red lo rechaza, completa la meta y reintenta, e informa cuál de los dos casos ocurrió.
+6. Imprime el estado final, lo que recibió la organización y una tabla con el enlace de cada transacción.
+
+Las claves `STELLAR_TEST_*_SECRET` son exclusivas de testnet, las usa solo este script y la aplicación nunca las lee. No reutilizarlas ni copiarlas a otro lugar.
+
+### Probar desde el navegador
+
+Las transacciones de `approve` y `release` deben firmarse con la wallet cuya dirección está en `RENOVA_FOUNDATION_PUBLIC_KEY`. Para la demo hay dos opciones: poner en esa variable la dirección de la wallet real de la fundación en testnet (los escrows nuevos la usarán), o importar en Freighter la cuenta de fundación de prueba. La organización que recibe necesita trustline de USDC y el donante necesita USDC de testnet.
+
+## Transacciones comprobadas
+
+Todas en Stellar testnet y verificadas en Horizon como exitosas. Testnet se reinicia periódicamente: tras un reinicio estos enlaces dejan de existir y hay que repetir la preparación.
+
+### Preparación de cuentas (19 de diciembre de 2026)
+
+| Paso | Ledger | Transacción |
+|---|---|---|
+| Trustline USDC de la organización | 6335984 | [48ba04a3239d…](https://stellar.expert/explorer/testnet/tx/48ba04a3239d53a57ac1ea217418571bdcf57b353446c5ef2ba6ddf1a4656313) |
+| Trustline USDC del donante | 6335985 | [07986a149b59…](https://stellar.expert/explorer/testnet/tx/07986a149b593bd4fd5378ab06566f1fcda268489223443cd4a151fc09ffe515) |
+| Compra de 20 USDC de prueba para el donante | 6335986 | [3f05878ff05a…](https://stellar.expert/explorer/testnet/tx/3f05878ff05a59ad5c4dae813c54c56130d08a159a2cdc523b61e11076c64e93) |
+
+Cuentas de prueba (direcciones públicas):
+
+| Rol | Dirección |
+|---|---|
+| Fundación | `GB5IUBTCVSYJT2G56EPOBE63FE3THBKSAIN563JOP5EW3B37Q6LIAW43` |
+| Organización | `GBKQT7HISTHTT33U2K5Q74PXMHDTAMDUXHF6LUXYRVHD6QKOLSTMO6LU` |
+| Donante | `GBZFMXQNGOH27UEAACY6JO3KKURTKEONWYG6GLGPPVM6CUH5T72LZB77` |
+
+### Flujo de escrow
+
+Pendiente: se ejecutará y se registrará aquí cuando exista la API key. Hasta entonces **no hay ninguna creación, donación, aprobación ni liberación real que mostrar**.
+
 ## Pruebas
 
 ```bash
 node --test "tests/*.test.mjs"
 ```
 
-`tests/soporte/resolver-ts.mjs` permite a Node cargar módulos de `lib/` que importan otros módulos sin extensión. Estas pruebas no usan la red ni credenciales.
+`tests/soporte/resolver-ts.mjs` permite a Node cargar módulos de `lib/` que importan otros módulos sin extensión. Estas pruebas no usan la red ni credenciales: comprueban montos, validación de entradas, asignación de roles, traducción de errores y que una transacción solo se informe confirmada cuando Stellar la registra con éxito.
