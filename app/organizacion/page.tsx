@@ -5,10 +5,12 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/browser";
 
 type Organization = { id: string; name: string; status: string };
+type Campaign = { id: string; title: string; status: string; target_cop: number };
 const statusLabel: Record<string, string> = { pending: "Pendiente de revisión", active: "Habilitada", revoked: "Habilitación revocada" };
 
 export default function OrganizationPage() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [name, setName] = useState("");
   const [message, setMessage] = useState("Cargando organizaciones…");
   const [signedIn, setSignedIn] = useState(false);
@@ -23,6 +25,12 @@ export default function OrganizationPage() {
       const { data, error } = await supabase.from("organizations").select("id,name,status").eq("owner_user_id", user.id).order("created_at");
       if (error) throw error;
       setOrganizations(data ?? []);
+      const ids = (data ?? []).map((organization) => organization.id);
+      if (ids.length) {
+        const { data: items, error: campaignError } = await supabase.from("campaigns").select("id,title,status,target_cop").in("organization_id", ids).order("created_at", { ascending: false });
+        if (campaignError) throw campaignError;
+        setCampaigns(items ?? []);
+      }
       setMessage(data?.length ? "" : "Aún no tienes organizaciones registradas.");
     } catch { setMessage("No fue posible cargar las organizaciones. Revisa la conexión y las migraciones."); }
   }, []);
@@ -48,6 +56,10 @@ export default function OrganizationPage() {
     {message && <p role="status" className="mt-6">{message}</p>}
     {!signedIn && <Link href="/ingresar" className="mt-4 inline-block font-semibold text-emerald-800 underline">Ingresar</Link>}
     {organizations.length > 0 && <ul className="mt-6 divide-y divide-zinc-200 border-y border-zinc-200">{organizations.map((org) => <li key={org.id} className="flex justify-between gap-4 py-4"><span className="font-semibold">{org.name}</span><span>{statusLabel[org.status] ?? org.status}</span></li>)}</ul>}
+    {signedIn && <section className="mt-8 border-t border-zinc-300 pt-6">
+      <div className="flex flex-wrap items-center justify-between gap-4"><h2 className="text-xl font-bold">Tus campañas</h2>{organizations.some((org) => org.status === "active") && <Link href="/campanas/nueva" className="rounded bg-emerald-800 px-4 py-2 font-semibold text-white">Crear campaña</Link>}</div>
+      {campaigns.length ? <ul className="mt-4 divide-y divide-zinc-200">{campaigns.map((item) => <li key={item.id} className="flex justify-between gap-4 py-4"><Link href={`/campanas/${item.id}`} className="font-semibold text-emerald-800 underline">{item.title}</Link><span>{item.status === "draft" ? "Borrador" : item.status}</span></li>)}</ul> : <p className="mt-4 text-zinc-700">Aún no tienes campañas registradas.</p>}
+    </section>}
     {signedIn && <form onSubmit={register} className="mt-8 space-y-4 border-t border-zinc-300 pt-6">
       <h2 className="text-xl font-bold">Registrar organización</h2>
       <label className="block font-semibold">Nombre

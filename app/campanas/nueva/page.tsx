@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { validateCampaign, type CampaignDraft } from "@/lib/domain/campaign";
+import { createClient } from "@/lib/supabase/browser";
 
 const initialCampaign: CampaignDraft = {
   title: "Tambores para nuestra comunidad",
@@ -17,9 +19,50 @@ const initialCampaign: CampaignDraft = {
 };
 
 export default function NewCampaignPage() {
+  const router = useRouter();
   const [campaign, setCampaign] = useState(initialCampaign);
   const [submitted, setSubmitted] = useState(false);
+  const [organizations, setOrganizations] = useState<{ id: string; name: string }[]>([]);
+  const [organizationId, setOrganizationId] = useState("");
+  const [message, setMessage] = useState("Cargando organizaciones habilitadas…");
+  const [busy, setBusy] = useState(false);
   const errors = submitted ? validateCampaign(campaign) : [];
+
+  useEffect(() => {
+    async function load() {
+      try {
+        const client = createClient();
+        const { data: { user } } = await client.auth.getUser();
+        if (!user) { setMessage("Inicia sesión para crear una campaña."); return; }
+        const { data, error } = await client.from("organizations").select("id,name").eq("owner_user_id", user.id).eq("status", "active");
+        if (error) throw error;
+        setOrganizations(data ?? []);
+        if (data?.length) { setOrganizationId(data[0].id); setMessage(""); }
+        else setMessage("Necesitas una organización habilitada por la fundación.");
+      } catch { setMessage("No fue posible cargar las organizaciones. Revisa la conexión."); }
+    }
+    void load();
+  }, []);
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitted(true);
+    if (validateCampaign(campaign).length || !organizationId) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await createClient().rpc("create_campaign", {
+        p_organization_id: organizationId,
+        p_title: campaign.title,
+        p_description: campaign.description,
+        p_target_cop: campaign.target,
+        p_milestones: campaign.milestones.map((m) => ({ description: m.description, amount_cop: m.amount })),
+      });
+      if (error || !data) throw error ?? new Error("No se recibió la campaña");
+      router.push(`/campanas/${data}`);
+    } catch { setMessage("No fue posible guardar la campaña. Comprueba la habilitación e inténtalo de nuevo."); }
+    finally { setBusy(false); }
+  }
 
   function updateMilestone(index: number, field: "description" | "amount", value: string) {
     setCampaign((current) => ({
@@ -35,9 +78,16 @@ export default function NewCampaignPage() {
     <main className="mx-auto max-w-3xl px-6 py-10 text-zinc-900">
       <Link href="/" className="text-sm font-semibold text-emerald-800 underline">Volver al inicio</Link>
       <h1 className="mt-8 text-3xl font-bold">Preparar una campaña</h1>
-      <p className="mt-3 text-zinc-700">Ejemplo de demostración: los datos solo permanecen en esta pantalla. Aún no se guardan ni crean un escrow.</p>
+      <p className="mt-3 text-zinc-700">Crea un borrador para tu organización. La financiación y el escrow se configurarán después.</p>
 
-      <form className="mt-8 space-y-6" onSubmit={(event) => { event.preventDefault(); setSubmitted(true); }}>
+      <form className="mt-8 space-y-6" onSubmit={save}>
+        <label className="block font-semibold">Organización habilitada
+          <select value={organizationId} onChange={(event) => setOrganizationId(event.target.value)} className="mt-2 w-full rounded border border-zinc-400 bg-white p-3 font-normal">
+            {!organizations.length && <option value="">No hay organizaciones habilitadas</option>}
+            {organizations.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+          </select>
+        </label>
+        {message && <p role="status" className="text-zinc-700">{message}</p>}
         <label className="block font-semibold">
           Nombre de la campaña
           <input className="mt-2 w-full rounded border border-zinc-400 bg-white p-3 font-normal" value={campaign.title} onChange={(event) => { setCampaign({ ...campaign, title: event.target.value }); setSubmitted(false); }} />
@@ -72,9 +122,9 @@ export default function NewCampaignPage() {
           </button>
         </fieldset>
 
-        <button className="rounded bg-emerald-800 px-5 py-3 font-semibold text-white hover:bg-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800" type="submit">Validar ejemplo</button>
-        {submitted && <div role="status" className="rounded border border-zinc-300 bg-white p-4">
-          {errors.length === 0 ? <p>Los datos son válidos. El guardado y la creación del escrow están pendientes.</p> : <><p>Revisa los siguientes campos:</p><ul className="mt-2 list-disc pl-6">{errors.map((error, index) => <li key={`${error.field}-${index}`}>{error.field}: {error.message}</li>)}</ul></>}
+        <button disabled={busy || !organizationId} className="rounded bg-emerald-800 px-5 py-3 font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800" type="submit">{busy ? "Guardando…" : "Guardar borrador"}</button>
+        {submitted && errors.length > 0 && <div role="status" className="rounded border border-zinc-300 bg-white p-4">
+          <p>Revisa los siguientes campos:</p><ul className="mt-2 list-disc pl-6">{errors.map((error, index) => <li key={`${error.field}-${index}`}>{error.field}: {error.message}</li>)}</ul>
         </div>}
       </form>
     </main>
