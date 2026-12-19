@@ -14,7 +14,7 @@ Este documento distingue lo **comprobado** de lo **pendiente**. Nada marcado com
 | Adaptador `lib/trustless/escrow.ts` y rutas `/api/escrow/*` | Implementados; validación, errores y consulta a Horizon comprobados. Las llamadas a Trustless Work aún no se han ejecutado con una clave real |
 | Cuentas de prueba, trustlines y USDC de testnet | **Comprobado con transacciones reales** (ver "Transacciones comprobadas") |
 | Flujo real en testnet (crear, donar, aprobar, liberar) | **Bloqueado**: falta la API key de Trustless Work |
-| Sello en Stellar | Secundario, sin iniciar |
+| Sello en Stellar (emitir, verificar, revocar) | **Comprobado con transacciones reales** a través de las rutas `/api/seals/*` |
 
 ## Bloqueos
 
@@ -274,6 +274,77 @@ Todas las funciones lanzan `EscrowError` (`lib/trustless/errors.ts`). Las rutas 
 
 `message` está en español y puede mostrarse. `upstreamMessage` es el texto original y sirve para diagnóstico.
 
+## Sello Renova en Stellar
+
+Es una mejora sobre el sello administrativo, que sigue siendo el mínimo acordado: la aplicación decide quién está habilitado y este registro permite que cualquiera lo compruebe en la red.
+
+La cuenta de la fundación guarda una entrada de datos por organización (operación `ManageData`):
+
+```text
+clave:  RENOVA:<organizationId>
+valor:  SHA-256("renova:v1|<organizationId>|<organizationAddress>|<emissionId>")
+```
+
+En la red solo quedan el identificador y el hash. Revocar elimina la entrada. No usa Trustless Work ni requiere su API key; solo `RENOVA_FOUNDATION_PUBLIC_KEY`.
+
+| Método y ruta | Entrada | Quién firma | Función en `lib/stellar/seal.ts` |
+|---|---|---|---|
+| `POST /api/seals/issue` | `{ organizationId, organizationAddress, emissionId }` | Fundación | `prepareSealIssue(input, deps)` |
+| `POST /api/seals/revoke` | `{ organizationId }` | Fundación | `prepareSealRevoke(input, deps)` |
+| `POST /api/seals/submit` | `{ signedXdr }` | — | `submitSealTransaction(input, deps)` |
+| `GET /api/seals/verify?organizationId=&organizationAddress=&emissionId=` | Parámetros de consulta | — | `verifySeal(input, deps)` |
+
+`deps` se obtiene con `loadSealDeps()`. `organizationId` y `emissionId` admiten letras, números, guion y guion bajo, hasta 48 caracteres (un UUID cabe).
+
+```ts
+type PreparedSeal = {
+  operation: "issue" | "revoke";
+  network: "testnet";
+  signer: string;       // siempre la wallet de la fundación
+  unsignedXdr: string;  // vence a los cinco minutos
+  txHash: string;
+  dataName: string;     // "RENOVA:<organizationId>"
+};
+
+type SubmittedSeal = {
+  status: "confirmed" | "pending";
+  operation: "issue" | "revoke";
+  txHash: string;
+  explorerUrl: string;
+  ledger?: number;
+};
+
+type SealVerification = {
+  status: "valid" | "absent" | "mismatch";
+  network: "testnet";
+  issuer: string;      // cuenta de la fundación consultada
+  dataName: string;
+  issuerUrl: string;
+};
+```
+
+| `status` de verificación | Significado | ¿Puede crear campañas? |
+|---|---|---|
+| `valid` | Existe la entrada y coincide con la organización, su wallet y la emisión | Sí |
+| `absent` | Nunca se emitió o fue revocado | No |
+| `mismatch` | Hay un sello para esa organización, pero con otra wallet u otra emisión | No |
+
+Notas:
+
+- La aplicación debe guardar `emissionId` y la wallet usada al emitir: sin ellos no se puede verificar.
+- `submit` solo acepta una transacción con una única operación `RENOVA:*` originada por la cuenta de la fundación. Si firma otra cuenta, la red la rechaza y la ruta responde `ESCROW_REJECTED`.
+- Revocar el sello **no** cancela los escrows existentes de la organización.
+- Las rutas tampoco verifican aún la sesión; la aplicación debe exigir un administrador de la fundación antes de emitir o revocar.
+- Diferencia con `documento_funcional.md`: su ejemplo consulta `/accounts/{cuenta}/data/{clave}` con `encodeURIComponent`. Horizon no decodifica `%3A`, de modo que esa consulta responde `404` para cualquier clave `RENOVA:...` y todo sello parecería inexistente. La verificación implementada lee las entradas desde `/accounts/{cuenta}`.
+
+Prueba real (con la aplicación en marcha):
+
+```bash
+node --use-system-ca scripts/stellar/flujo-sello-testnet.mjs http://localhost:3000
+```
+
+El script comprueba, consultando Stellar en cada paso: ausente → emitido y `valid` → `mismatch` con otra wallet → revocación firmada por otra cuenta rechazada → revocado y `absent`.
+
 ## Cómo probar el flujo real en testnet
 
 Requisitos: Node 22.12 o superior (probado con Node 24) y `npm install`.
@@ -339,6 +410,17 @@ Cuentas de prueba (direcciones públicas):
 | Fundación | `GB5IUBTCVSYJT2G56EPOBE63FE3THBKSAIN563JOP5EW3B37Q6LIAW43` |
 | Organización | `GBKQT7HISTHTT33U2K5Q74PXMHDTAMDUXHF6LUXYRVHD6QKOLSTMO6LU` |
 | Donante | `GBZFMXQNGOH27UEAACY6JO3KKURTKEONWYG6GLGPPVM6CUH5T72LZB77` |
+
+### Sello Renova (19 de diciembre de 2026)
+
+Ejecutado con `flujo-sello-testnet.mjs` a través de `/api/seals/*`, con la cuenta de fundación de prueba como emisora y la organización `ORG-DEMO-001`.
+
+| Paso | Ledger | Transacción |
+|---|---|---|
+| Emitir sello | 6336084 | [22c96baa44db…](https://stellar.expert/explorer/testnet/tx/22c96baa44dba0b4f67ad788a0694d9ad7d792beb0a3a62971d09962e723f718) |
+| Revocar sello | 6336085 | [49c03ea7a0d7…](https://stellar.expert/explorer/testnet/tx/49c03ea7a0d779eaf41c524888d74d2316b698d68145c2d91aad8b1c93f360c0) |
+
+Entre ambos pasos la verificación respondió `valid` para la organización, `mismatch` al presentar otra wallet, y la revocación firmada por la cuenta del donante fue rechazada por la red.
 
 ### Flujo de escrow
 
