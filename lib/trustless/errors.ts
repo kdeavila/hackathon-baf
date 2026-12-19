@@ -31,20 +31,26 @@ export type EscrowErrorBody = {
     field?: string;
     /** Mensaje original de Trustless Work o de Stellar, sin traducir. */
     upstreamMessage?: string;
+    /** Transacción relacionada, cuando alcanzó a enviarse a la red. */
+    txHash?: string;
   };
 };
+
+type EscrowErrorExtra = { field?: string; upstreamMessage?: string; txHash?: string };
 
 export class EscrowError extends Error {
   readonly code: EscrowErrorCode;
   readonly field?: string;
   readonly upstreamMessage?: string;
+  readonly txHash?: string;
 
-  constructor(code: EscrowErrorCode, message: string, extra: { field?: string; upstreamMessage?: string } = {}) {
+  constructor(code: EscrowErrorCode, message: string, extra: EscrowErrorExtra = {}) {
     super(message);
     this.name = "EscrowError";
     this.code = code;
     this.field = extra.field;
     this.upstreamMessage = extra.upstreamMessage;
+    this.txHash = extra.txHash;
   }
 
   /** Estado HTTP con el que nuestras rutas responden este error. */
@@ -64,6 +70,7 @@ export class EscrowError extends Error {
         retryable: this.retryable,
         ...(this.field ? { field: this.field } : {}),
         ...(this.upstreamMessage ? { upstreamMessage: this.upstreamMessage } : {}),
+        ...(this.txHash ? { txHash: this.txHash } : {}),
       },
     };
   }
