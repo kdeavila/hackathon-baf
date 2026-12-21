@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/browser";
+import { button } from "@/components/ui";
 
 export default function EvidenceUpload({ milestoneId, onSubmitted }: { milestoneId: string; onSubmitted: () => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -34,11 +35,14 @@ export default function EvidenceUpload({ milestoneId, onSubmitted }: { milestone
     } finally { setBusy(false); }
   }
 
-  return <form onSubmit={submit} className="mt-4 flex flex-wrap items-end gap-3 border-t border-zinc-200 pt-4">
-    <label className="text-sm font-semibold">Evidencia privada (JPG, PNG o PDF, máximo 5 MB)
-      <input type="file" accept="image/jpeg,image/png,application/pdf" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="mt-2 block w-full text-sm font-normal file:mr-3 file:rounded file:border-0 file:bg-emerald-100 file:px-3 file:py-2 file:text-emerald-900" />
-    </label>
-    <button disabled={busy || !file} className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Enviando…" : "Enviar evidencia"}</button>
-    {message && <p role="status" className="w-full text-sm text-zinc-700">{message}</p>}
-  </form>;
+  return (
+    <form onSubmit={submit} className="mt-4 flex flex-wrap items-end gap-3 border-t border-line pt-4">
+      <label className="text-sm font-semibold">
+        Evidencia privada (JPG, PNG o PDF, máximo 5 MB)
+        <input type="file" accept="image/jpeg,image/png,application/pdf" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="mt-2 block w-full text-sm font-normal file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-100 file:px-3 file:py-2 file:text-emerald-900" />
+      </label>
+      <button disabled={busy || !file} className={button.primary}>{busy ? "Enviando…" : "Enviar evidencia"}</button>
+      {message && <p role="status" className="w-full text-sm text-muted">{message}</p>}
+    </form>
+  );
 }

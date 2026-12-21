@@ -1,3 +1,4 @@
+import { unstable_rethrow } from "next/navigation";
 import { EscrowError } from "./errors";
 import { loadEscrowDeps } from "./escrow";
 import type { EscrowDeps } from "./escrow";
@@ -25,6 +26,8 @@ export async function respond<T>(operation: () => Promise<T>): Promise<Response>
   try {
     return Response.json(await operation(), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    // Next usa errores internos para señalar que una ruta es dinámica: no deben convertirse en respuesta.
+    unstable_rethrow(error);
     if (error instanceof EscrowError) {
       return Response.json(error.toBody(), { status: error.httpStatus, headers: { "Cache-Control": "no-store" } });
     }

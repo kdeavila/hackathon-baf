@@ -7,8 +7,9 @@ import type { SealVerification } from "@/lib/stellar/seal";
  * Parámetros de consulta: organizationId, organizationAddress, emissionId.
  */
 export async function GET(request: Request): Promise<Response> {
+  // Se lee fuera de `respond` para que Next reconozca la ruta como dinámica.
+  const query = new URL(request.url).searchParams;
   return respond<SealVerification>(async () => {
-    const query = new URL(request.url).searchParams;
     return verifySeal(
       {
         organizationId: query.get("organizationId") ?? "",
