@@ -6,6 +6,8 @@ import "./soporte/resolver-ts.mjs";
 const escrow = await import("../lib/trustless/escrow.ts");
 const { EscrowError } = await import("../lib/trustless/errors.ts");
 const { readSignedTransaction } = await import("../lib/stellar/transactions.ts");
+const { sealHash } = await import("../lib/stellar/seal.ts");
+const { copToTestAsset, SEAL_EMISSION_ID } = await import("../lib/stellar/public.ts");
 
 const foundation = Keypair.random();
 const organization = Keypair.random();
@@ -39,12 +41,37 @@ function fakeDeps(overrides = {}) {
     releaseMilestoneFunds: record("release"),
     changeMilestoneStatus: record("evidence"),
     sendTransaction: async () => ({ status: "SUCCESS", contractId: CONTRACT }),
+    getEscrowsByRole: async () => [],
     ...overrides.client,
   };
   return { calls, unsigned, deps: { client, foundationAddress: foundation.publicKey(), waitAttempts: 1, waitDelayMs: 0, fetchImpl: overrides.fetchImpl } };
 }
 
 const horizon = (status, record = {}) => async () => new Response(JSON.stringify(record), { status });
+
+/** Horizon falso: la cuenta de la fundación con los sellos indicados como [organización, wallet]. */
+function sealedAccount(...seals) {
+  const data = Object.fromEntries(seals.map(([organizationId, organizationAddress]) => [
+    `RENOVA:${organizationId}`,
+    sealHash({ organizationId, organizationAddress, emissionId: SEAL_EMISSION_ID }).toString("base64"),
+  ]));
+  return horizon(200, { sequence: "1", data });
+}
+
+/** Escrow tal como lo devuelve el indexador, controlado por la fundación. */
+function indexedEscrow(overrides = {}) {
+  const wallet = overrides.wallet ?? organization.publicKey();
+  return {
+    contractId: CONTRACT,
+    engagementId: "REN-001",
+    title: "Tambores",
+    balance: 3,
+    createdAt: { _seconds: 100 },
+    roles: { approver: foundation.publicKey(), releaseSigner: foundation.publicKey(), serviceProvider: wallet },
+    milestones: [{ description: "Tambores", amount: 5, receiver: wallet, flags: {} }],
+    ...overrides.fields,
+  };
+}
 
 const campaign = {
   campaignId: "REN-001",
@@ -161,7 +188,9 @@ test("resume el estado del escrow con montos de texto y totales", async () => {
     ],
   };
   const client = { getEscrows: async () => [indexed], getBalances: async () => [{ address: CONTRACT, balance: 2.5 }] };
-  const state = await escrow.getEscrowState(CONTRACT, fakeDeps({ client }).deps);
+  const state = await escrow.getEscrowState(CONTRACT, fakeDeps({ client, fetchImpl: sealedAccount(["ORG-1", organization.publicKey()]) }).deps);
+
+  assert.deepEqual(state.verification, { foundationControls: true, organizationSeal: true });
 
   assert.equal(state.target, "7.5");
   assert.equal(state.released, "5");
@@ -174,4 +203,87 @@ test("sin variables de entorno informa configuración faltante", () => {
   assert.throws(() => escrow.loadEscrowDeps({}), (error) => error.code === "CONFIG_MISSING" && error.httpStatus === 503);
   assert.throws(() => escrow.loadEscrowDeps({ TRUSTLESS_WORK_API_KEY: "k", RENOVA_FOUNDATION_PUBLIC_KEY: "invalida" }), (error) => error.code === "CONFIG_MISSING");
   assert.equal(escrow.loadEscrowDeps({ TRUSTLESS_WORK_API_KEY: "k", RENOVA_FOUNDATION_PUBLIC_KEY: foundation.publicKey() }).foundationAddress, foundation.publicKey());
+});
+
+test("la equivalencia ilustrativa convierte pesos a USDC de prueba sin perder precisión", () => {
+  assert.equal(copToTestAsset(1000000), "10");
+  assert.equal(copToTestAsset(250000), "2.5");
+  assert.equal(copToTestAsset(1), "0.00001");
+  assert.equal(copToTestAsset(0), "0");
+  assert.equal(copToTestAsset(1.5), "0");
+});
+
+const campaignEscrow = {
+  campaignId: "REN-001",
+  title: "Tambores para nuestra comunidad",
+  description: "Tambores y equipo de sonido",
+  organizationId: "ORG-1",
+  organizationAddress: organization.publicKey(),
+  milestones: [{ description: "Tambores", amount: "5", receiver: donor.publicKey() }],
+};
+
+test("solo una organización con sello vigente en Stellar puede activar el recaudo", async () => {
+  const sealed = fakeDeps({ fetchImpl: sealedAccount(["ORG-1", organization.publicKey()]) });
+  const result = await escrow.prepareCampaignEscrow(campaignEscrow, sealed.deps);
+
+  assert.equal(result.signer, organization.publicKey());
+  assert.equal(sealed.calls.deploy.signer, organization.publicKey());
+  assert.equal(sealed.calls.deploy.roles.approver, foundation.publicKey());
+  assert.deepEqual(sealed.calls.deploy.milestones, [{ description: "Tambores", amount: 5, receiver: organization.publicKey() }]);
+
+  const rejected = [
+    sealedAccount(),
+    sealedAccount(["ORG-1", donor.publicKey()]),
+    sealedAccount(["ORG-2", organization.publicKey()]),
+  ];
+  for (const fetchImpl of rejected) {
+    const { calls, deps } = fakeDeps({ fetchImpl });
+    await assert.rejects(escrow.prepareCampaignEscrow(campaignEscrow, deps), (error) => error.code === "ESCROW_REJECTED" && /Sello Renova/.test(error.message));
+    assert.equal(calls.deploy, undefined);
+  }
+});
+
+test("no activa un segundo recaudo para la misma campaña", async () => {
+  const client = { getEscrowsByRole: async () => [indexedEscrow()] };
+  const { calls, deps } = fakeDeps({ client, fetchImpl: sealedAccount(["ORG-1", organization.publicKey()]) });
+
+  await assert.rejects(escrow.prepareCampaignEscrow(campaignEscrow, deps), (error) => error.code === "ESCROW_REJECTED" && /ya tiene un recaudo/.test(error.message));
+  assert.equal(calls.deploy, undefined);
+});
+
+test("el recaudo de una campaña ignora escrows ajenos con el mismo identificador", async () => {
+  const intruder = Keypair.random().publicKey();
+  const query = [];
+  const candidates = [
+    indexedEscrow({ wallet: intruder }),
+    indexedEscrow({ fields: { roles: { approver: foundation.publicKey(), releaseSigner: intruder, serviceProvider: organization.publicKey() } } }),
+    indexedEscrow({ fields: { milestones: [{ description: "Desvío", amount: 5, receiver: intruder }] } }),
+    indexedEscrow({ fields: { engagementId: "OTRA" } }),
+  ];
+  const client = { getEscrowsByRole: async (input) => { query.push(input); return candidates; } };
+  const fetchImpl = sealedAccount(["ORG-1", organization.publicKey()]);
+  const input = { campaignId: "REN-001", organizationAddress: organization.publicKey() };
+
+  assert.equal(await escrow.findCampaignEscrow(input, fakeDeps({ client, fetchImpl }).deps), null);
+  assert.deepEqual(query[0], { role: "approver", roleAddress: foundation.publicKey(), engagementId: "REN-001" });
+
+  candidates.push(indexedEscrow());
+  const found = await escrow.findCampaignEscrow(input, fakeDeps({ client, fetchImpl }).deps);
+  assert.equal(found.contractId, CONTRACT);
+  assert.equal(found.balance, "3");
+  assert.deepEqual(found.verification, { foundationControls: true, organizationSeal: true });
+});
+
+test("el listado público solo incluye escrows de organizaciones con sello vigente", async () => {
+  const unsealed = Keypair.random().publicKey();
+  const client = {
+    getEscrowsByRole: async () => [
+      indexedEscrow({ fields: { title: "Con sello" } }),
+      indexedEscrow({ wallet: unsealed, fields: { title: "Sin sello" } }),
+      indexedEscrow({ fields: { title: "Otra liberadora", roles: { approver: foundation.publicKey(), releaseSigner: unsealed, serviceProvider: organization.publicKey() } } }),
+    ],
+  };
+  const list = await escrow.listPublicEscrows(fakeDeps({ client, fetchImpl: sealedAccount(["ORG-1", organization.publicKey()]) }).deps);
+
+  assert.deepEqual(list.map((item) => item.title), ["Con sello"]);
 });

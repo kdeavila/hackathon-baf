@@ -114,6 +114,7 @@ export type IndexedEscrow = {
   roles?: Partial<TrustlessRoles>;
   milestones?: IndexedMilestone[];
   trustline?: { address?: string; name?: string; symbol?: string };
+  createdAt?: { _seconds?: number };
 };
 
 export type EscrowBalance = {

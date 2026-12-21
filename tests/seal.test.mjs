@@ -117,3 +117,25 @@ test("explica el rechazo cuando firma una wallet distinta a la fundación", asyn
     return true;
   });
 });
+
+test("encuentra la organización sellada a partir de su wallet e informa la transacción de emisión", async () => {
+  const account = `/accounts/${foundation.publicKey()}`;
+  const stored = [200, { sequence: "41", data: { "RENOVA:ORG-001": expectedHash.toString("base64"), "OTRA:CLAVE": "AAAA" } }];
+  const entries = await seal.readSealEntries(deps({ [account]: stored }).deps);
+
+  assert.deepEqual([...entries.keys()], ["RENOVA:ORG-001"]);
+  assert.equal(seal.findSealedOrganization(organization.publicKey(), entries, "EMISION-001"), "ORG-001");
+  assert.equal(seal.findSealedOrganization(Keypair.random().publicKey(), entries, "EMISION-001"), null);
+  assert.equal(seal.findSealedOrganization(organization.publicKey(), entries, "EMISION-002"), null);
+
+  const operations = [200, { _embedded: { records: [
+    { type: "payment" },
+    { type: "manage_data", name: "RENOVA:ORG-001", value: "aGFzaA==", transaction_hash: "ab".repeat(32), created_at: "2026-12-19T18:13:00Z" },
+    { type: "manage_data", name: "RENOVA:ORG-001", value: "", transaction_hash: "cd".repeat(32) },
+  ] } }];
+  const routes = { [`${account}/operations`]: operations, [account]: stored };
+  const verified = await seal.verifySeal(input, deps(routes).deps, { withIssuance: true });
+  assert.equal(verified.status, "valid");
+  assert.equal(verified.issuance.txHash, "ab".repeat(32));
+  assert.equal((await seal.verifySeal(input, deps(routes).deps)).issuance, undefined);
+});

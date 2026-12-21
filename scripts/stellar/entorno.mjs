@@ -3,7 +3,10 @@
 // nunca se imprimen. No usar estas cuentas ni este mecanismo fuera de testnet.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Asset, Horizon, Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
-import { STELLAR_NETWORK, TEST_ASSET } from "../../lib/stellar/network.ts";
+import "../../tests/soporte/resolver-ts.mjs";
+
+// Import dinámico: el gancho anterior debe estar registrado antes de resolver módulos de lib/.
+const { STELLAR_NETWORK, TEST_ASSET } = await import("../../lib/stellar/network.ts");
 
 export { STELLAR_NETWORK, TEST_ASSET };
 

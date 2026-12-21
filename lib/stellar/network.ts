@@ -1,4 +1,7 @@
 import { Networks, StrKey } from "@stellar/stellar-sdk";
+import { accountUrl, contractUrl, EXPLORER_URL, TEST_ASSET_CODE, transactionUrl } from "./public";
+
+export { accountUrl, contractUrl, transactionUrl };
 
 /** La integración opera únicamente en la red de pruebas de Stellar. */
 export const STELLAR_NETWORK = {
@@ -7,7 +10,7 @@ export const STELLAR_NETWORK = {
   horizonUrl: "https://horizon-testnet.stellar.org",
   rpcUrl: "https://soroban-testnet.stellar.org",
   friendbotUrl: "https://friendbot.stellar.org",
-  explorerUrl: "https://stellar.expert/explorer/testnet",
+  explorerUrl: EXPLORER_URL,
 } as const;
 
 /**
@@ -15,7 +18,7 @@ export const STELLAR_NETWORK = {
  * `contractId` es el contrato del activo (SAC) que usa el escrow.
  */
 export const TEST_ASSET = {
-  code: "USDC",
+  code: TEST_ASSET_CODE,
   issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
   contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
 } as const;
@@ -34,16 +37,4 @@ export function isContractAddress(value: unknown): value is string {
 
 export function isTransactionHash(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-}
-
-export function transactionUrl(hash: string): string {
-  return `${STELLAR_NETWORK.explorerUrl}/tx/${hash}`;
-}
-
-export function contractUrl(contractId: string): string {
-  return `${STELLAR_NETWORK.explorerUrl}/contract/${contractId}`;
-}
-
-export function accountUrl(address: string): string {
-  return `${STELLAR_NETWORK.explorerUrl}/account/${address}`;
 }

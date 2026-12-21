@@ -58,7 +58,12 @@ export type SealVerification = {
   issuer: string;
   dataName: string;
   issuerUrl: string;
+  /** Transacción que registró el sello vigente. Solo si se pidió y pudo encontrarse. */
+  issuance?: { txHash: string; issuedAt: string; explorerUrl: string };
 };
+
+/** Entradas `RENOVA:*` de la cuenta de la fundación: nombre -> hash registrado. */
+export type SealEntries = Map<string, Buffer>;
 
 export function loadSealDeps(env: Record<string, string | undefined> = process.env): SealDeps {
   const foundationAddress = env.RENOVA_FOUNDATION_PUBLIC_KEY?.trim();
@@ -215,23 +220,61 @@ export async function submitSealTransaction(input: { signedXdr: string }, deps: 
 }
 
 /**
- * Comprueba en Stellar, no en la base de datos, si el sello está vigente para esos datos.
- * Lee las entradas desde la cuenta: la ruta `/data/{clave}` de Horizon no decodifica
- * los dos puntos codificados (`%3A`) y nunca encontraría una clave `RENOVA:...`.
+ * Lee de Stellar todos los sellos vigentes. Se consulta la cuenta completa: la
+ * ruta `/data/{clave}` de Horizon no decodifica los dos puntos codificados
+ * (`%3A`) y nunca encontraría una clave `RENOVA:...`.
  */
-export async function verifySeal(input: SealInput, deps: SealDeps): Promise<SealVerification> {
+export async function readSealEntries(deps: SealDeps): Promise<SealEntries> {
+  const entries: SealEntries = new Map();
+  const response = await horizon(`/accounts/${deps.foundationAddress}`, deps);
+  if (response.status === 404) return entries;
+  if (!response.ok) throw new EscrowError("UPSTREAM_ERROR", "Stellar no respondió la consulta de los sellos.");
+
+  const { data } = (await response.json()) as { data?: Record<string, string> };
+  for (const [name, value] of Object.entries(data ?? {})) {
+    if (name.startsWith(DATA_PREFIX) && typeof value === "string") entries.set(name, Buffer.from(value, "base64"));
+  }
+  return entries;
+}
+
+/**
+ * Busca qué organización tiene un sello vigente para esa wallet. Sirve cuando
+ * solo se conoce la wallet, por ejemplo al leer un escrow desde la red.
+ */
+export function findSealedOrganization(organizationAddress: string, entries: SealEntries, emissionId: string): string | null {
+  for (const [name, registered] of entries) {
+    const organizationId = name.slice(DATA_PREFIX.length);
+    if (registered.equals(sealHash({ organizationId, organizationAddress, emissionId }))) return organizationId;
+  }
+  return null;
+}
+
+/** Busca la transacción que registró el sello vigente. Es informativo: si falla devuelve null. */
+async function findSealIssuance(dataName: string, deps: SealDeps): Promise<SealVerification["issuance"] | null> {
+  try {
+    const response = await horizon(`/accounts/${deps.foundationAddress}/operations?order=desc&limit=200`, deps);
+    if (!response.ok) return null;
+    const body = (await response.json()) as {
+      _embedded?: { records?: Array<{ type?: string; name?: string; value?: string; transaction_hash?: string; created_at?: string }> };
+    };
+    const latest = body._embedded?.records?.find((record) => record.type === "manage_data" && record.name === dataName);
+    if (!latest?.value || !latest.transaction_hash) return null;
+    return { txHash: latest.transaction_hash, issuedAt: latest.created_at ?? "", explorerUrl: transactionUrl(latest.transaction_hash) };
+  } catch {
+    return null;
+  }
+}
+
+/** Comprueba en Stellar, no en la base de datos, si el sello está vigente para esos datos. */
+export async function verifySeal(input: SealInput, deps: SealDeps, options: { withIssuance?: boolean } = {}): Promise<SealVerification> {
   const seal = requireSeal(input);
   const dataName = sealDataName(seal.organizationId);
   const result = { network: STELLAR_NETWORK.name, issuer: deps.foundationAddress, dataName, issuerUrl: accountUrl(deps.foundationAddress) };
 
-  const response = await horizon(`/accounts/${deps.foundationAddress}`, deps);
-  if (response.status === 404) return { status: "absent", ...result };
-  if (!response.ok) throw new EscrowError("UPSTREAM_ERROR", "Stellar no respondió la consulta del sello.");
+  const registered = (await readSealEntries(deps)).get(dataName);
+  if (!registered) return { status: "absent", ...result };
+  if (!registered.equals(sealHash(seal))) return { status: "mismatch", ...result };
 
-  const { data } = (await response.json()) as { data?: Record<string, string> };
-  const value = data?.[dataName];
-  if (typeof value !== "string") return { status: "absent", ...result };
-
-  const registered = Buffer.from(value, "base64");
-  return { status: registered.equals(sealHash(seal)) ? "valid" : "mismatch", ...result };
+  const issuance = options.withIssuance ? await findSealIssuance(dataName, deps) : null;
+  return { status: "valid", ...result, ...(issuance ? { issuance } : {}) };
 }

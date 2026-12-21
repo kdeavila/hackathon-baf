@@ -1,10 +1,13 @@
 import { contractUrl, isAccountAddress, isContractAddress, STELLAR_NETWORK, TEST_ASSET, transactionUrl } from "../stellar/network";
+import { SEAL_EMISSION_ID } from "../stellar/public";
+import { findSealedOrganization, readSealEntries, verifySeal } from "../stellar/seal";
 import { readSignedTransaction, readTransaction, waitForTransaction } from "../stellar/transactions";
 import { fromApiNumber, parseAssetAmount, sumAmounts, toApiNumber } from "./amounts";
 import { createTrustlessClient } from "./client";
 import { EscrowError } from "./errors";
 import type { TrustlessClient } from "./client";
 import type { AssetRef } from "../stellar/network";
+import type { SealEntries } from "../stellar/seal";
 import type { IndexedEscrow } from "./types";
 
 /**
@@ -67,6 +70,19 @@ export type CreateEscrowInput = {
 };
 
 export type FundEscrowInput = { contractId: string; donorAddress: string; amount: string };
+
+/** Activación del recaudo de una campaña por su organización. */
+export type CampaignEscrowInput = {
+  /** Identificador de la campaña. Queda público en la red. */
+  campaignId: string;
+  title: string;
+  description: string;
+  /** Identificador de la organización, con el que se emitió su sello. */
+  organizationId: string;
+  /** Wallet de la organización: firma la creación y recibe los fondos de cada hito. */
+  organizationAddress: string;
+  milestones: Array<{ description: string; amount: string }>;
+};
 export type MilestoneInput = { contractId: string; milestoneIndex: number };
 export type EvidenceInput = MilestoneInput & {
   organizationAddress: string;
@@ -88,11 +104,20 @@ export type EscrowMilestoneState = {
   disputed: boolean;
 };
 
+/** Comprobaciones hechas contra la red para decidir si el escrow es de Renova. */
+export type EscrowVerification = {
+  /** La wallet de la fundación es quien aprueba y quien libera. */
+  foundationControls: boolean;
+  /** La organización tiene un sello vigente en Stellar; null si no pudo consultarse. */
+  organizationSeal: boolean | null;
+};
+
 export type EscrowState = {
   contractId: string;
   network: "testnet";
   asset: AssetRef;
   title: string;
+  description: string;
   campaignId: string;
   /** Suma de los hitos. */
   target: string;
@@ -102,6 +127,7 @@ export type EscrowState = {
   released: string;
   roles: { approver: string | null; releaseSigner: string | null; serviceProvider: string | null };
   milestones: EscrowMilestoneState[];
+  verification: EscrowVerification;
   explorerUrl: string;
 };
 
@@ -149,6 +175,14 @@ function requireMilestoneIndex(value: unknown): number {
   return value;
 }
 
+function requireCampaignId(value: unknown): string {
+  const campaignId = requireText(value, "campaignId", 64);
+  if (!/^[A-Za-z0-9_-]+$/.test(campaignId)) {
+    throw invalid("campaignId", `"campaignId" solo admite letras, números, guion y guion bajo.`);
+  }
+  return campaignId;
+}
+
 function prepared(operation: EscrowOperation, signer: string, unsignedXdr: string, contractId?: string): PreparedTransaction {
   const { hash } = readTransaction(unsignedXdr, "unsignedXdr");
   return { operation, network: STELLAR_NETWORK.name, signer, unsignedXdr, txHash: hash, ...(contractId ? { contractId } : {}) };
@@ -158,10 +192,7 @@ function prepared(operation: EscrowOperation, signer: string, unsignedXdr: strin
 export async function prepareCreateEscrow(input: CreateEscrowInput, deps: EscrowDeps): Promise<PreparedTransaction> {
   const signer = requireAccount(input?.signer, "signer");
   const organization = requireAccount(input?.organizationAddress, "organizationAddress");
-  const campaignId = requireText(input?.campaignId, "campaignId", 64);
-  if (!/^[A-Za-z0-9_-]+$/.test(campaignId)) {
-    throw invalid("campaignId", `"campaignId" solo admite letras, números, guion y guion bajo.`);
-  }
+  const campaignId = requireCampaignId(input?.campaignId);
   const title = requireText(input?.title, "title", 120);
   const description = requireText(input?.description, "description", 500);
   if (!Array.isArray(input?.milestones) || input.milestones.length === 0 || input.milestones.length > MAX_MILESTONES) {
@@ -190,6 +221,33 @@ export async function prepareCreateEscrow(input: CreateEscrowInput, deps: Escrow
     trustline: { symbol: TEST_ASSET.code, address: TEST_ASSET.issuer },
   });
   return prepared("create", signer, unsignedTransaction);
+}
+
+/**
+ * Prepara el escrow de una campaña para que lo active su organización. Exige
+ * que la organización tenga un Sello Renova vigente en Stellar y que la
+ * campaña no tenga ya un recaudo. Los fondos de cada hito van a su wallet.
+ */
+export async function prepareCampaignEscrow(input: CampaignEscrowInput, deps: EscrowDeps): Promise<PreparedTransaction> {
+  const organizationAddress = requireAccount(input?.organizationAddress, "organizationAddress");
+  const seal = await verifySeal(
+    { organizationId: input?.organizationId, organizationAddress, emissionId: SEAL_EMISSION_ID },
+    sealDepsOf(deps),
+  );
+  if (seal.status !== "valid") {
+    throw new EscrowError("ESCROW_REJECTED", "La organización no tiene un Sello Renova vigente en Stellar para esta wallet.");
+  }
+  if (await findCampaignEscrow({ campaignId: input?.campaignId, organizationAddress }, deps)) {
+    throw new EscrowError("ESCROW_REJECTED", "Esta campaña ya tiene un recaudo activo.");
+  }
+  const milestones = (Array.isArray(input?.milestones) ? input.milestones : []).map((milestone) => ({
+    description: milestone?.description,
+    amount: milestone?.amount,
+  }));
+  return prepareCreateEscrow(
+    { campaignId: input.campaignId, title: input.title, description: input.description, organizationAddress, signer: organizationAddress, milestones },
+    deps,
+  );
 }
 
 /** Prepara una donación. Cualquier cuenta con saldo del activo puede aportar. */
@@ -279,7 +337,7 @@ export async function submitSignedTransaction(input: { signedXdr: string }, deps
   };
 }
 
-function toState(escrow: IndexedEscrow, contractId: string, balance: string | null): EscrowState {
+function toState(escrow: IndexedEscrow, contractId: string, balance: string | null, verification: EscrowVerification): EscrowState {
   const milestones = (escrow.milestones ?? []).map((milestone, index) => ({
     index,
     description: milestone.description ?? "",
@@ -298,6 +356,7 @@ function toState(escrow: IndexedEscrow, contractId: string, balance: string | nu
     network: STELLAR_NETWORK.name,
     asset: { code: TEST_ASSET.code, issuer: TEST_ASSET.issuer },
     title: escrow.title ?? "",
+    description: escrow.description ?? "",
     campaignId: escrow.engagementId ?? "",
     target: sumAmounts(amountsOf(milestones)),
     balance,
@@ -308,20 +367,79 @@ function toState(escrow: IndexedEscrow, contractId: string, balance: string | nu
       serviceProvider: escrow.roles?.serviceProvider ?? null,
     },
     milestones,
+    verification,
     explorerUrl: contractUrl(contractId),
   };
 }
 
-/** Consulta el escrow validado contra la red y su saldo actual. */
+/** La fundación controla el escrow si es quien aprueba y quien libera. */
+function foundationControls(escrow: IndexedEscrow, deps: EscrowDeps): boolean {
+  return escrow.roles?.approver === deps.foundationAddress && escrow.roles?.releaseSigner === deps.foundationAddress;
+}
+
+function sealDepsOf(deps: EscrowDeps) {
+  return { foundationAddress: deps.foundationAddress, fetchImpl: deps.fetchImpl };
+}
+
+function verify(escrow: IndexedEscrow, deps: EscrowDeps, seals: SealEntries | null): EscrowVerification {
+  const organization = escrow.roles?.serviceProvider;
+  return {
+    foundationControls: foundationControls(escrow, deps),
+    organizationSeal: seals === null || !organization ? null : findSealedOrganization(organization, seals, SEAL_EMISSION_ID) !== null,
+  };
+}
+
+/** Consulta el escrow validado contra la red, su saldo y si pertenece a una organización con sello. */
 export async function getEscrowState(contractIdInput: string, deps: EscrowDeps): Promise<EscrowState> {
   const contractId = requireContract(contractIdInput, "contractId");
-  const [escrows, balances] = await Promise.all([
+  const [escrows, balances, seals] = await Promise.all([
     deps.client.getEscrows([contractId], true),
     deps.client.getBalances([contractId]).catch(() => []),
+    readSealEntries(sealDepsOf(deps)).catch(() => null),
   ]);
   const escrow = escrows.find((item) => item.contractId === contractId) ?? escrows[0];
   if (!escrow) throw new EscrowError("ESCROW_REJECTED", "No se encontró el escrow indicado.");
 
   const reported = balances.find((item) => item.address === contractId)?.balance ?? escrow.balance;
-  return toState(escrow, contractId, fromApiNumber(reported));
+  return toState(escrow, contractId, fromApiNumber(reported), verify(escrow, deps, seals));
+}
+
+/**
+ * Busca el escrow de una campaña sin depender de la base de datos: el que la
+ * fundación controla, cuyo identificador es el de la campaña y cuyos fondos
+ * solo puede recibir la wallet de la organización. Devuelve null si no existe.
+ */
+export async function findCampaignEscrow(
+  input: { campaignId: string; organizationAddress: string },
+  deps: EscrowDeps,
+): Promise<EscrowState | null> {
+  const campaignId = requireCampaignId(input?.campaignId);
+  const organization = requireAccount(input?.organizationAddress, "organizationAddress");
+  const [escrows, seals] = await Promise.all([
+    deps.client.getEscrowsByRole({ role: "approver", roleAddress: deps.foundationAddress, engagementId: campaignId }),
+    readSealEntries(sealDepsOf(deps)).catch(() => null),
+  ]);
+  const mine = escrows
+    .filter((escrow) => isContractAddress(escrow.contractId) && escrow.engagementId === campaignId && foundationControls(escrow, deps))
+    .filter((escrow) => escrow.roles?.serviceProvider === organization)
+    .filter((escrow) => (escrow.milestones ?? []).every((milestone) => milestone.receiver === organization))
+    .sort((a, b) => (a.createdAt?._seconds ?? 0) - (b.createdAt?._seconds ?? 0));
+  const escrow = mine[0];
+  return escrow ? toState(escrow, escrow.contractId, fromApiNumber(escrow.balance), verify(escrow, deps, seals)) : null;
+}
+
+/**
+ * Escrows que pueden mostrarse al público: los que controla la fundación y
+ * pertenecen a una organización con sello vigente en Stellar. Cualquiera puede
+ * crear un escrow que nombre a la fundación, por eso se exige el sello.
+ */
+export async function listPublicEscrows(deps: EscrowDeps): Promise<EscrowState[]> {
+  const [escrows, seals] = await Promise.all([
+    deps.client.getEscrowsByRole({ role: "approver", roleAddress: deps.foundationAddress }),
+    readSealEntries(sealDepsOf(deps)),
+  ]);
+  return escrows
+    .filter((escrow) => isContractAddress(escrow.contractId) && foundationControls(escrow, deps))
+    .map((escrow) => toState(escrow, escrow.contractId, fromApiNumber(escrow.balance), verify(escrow, deps, seals)))
+    .filter((state) => state.verification.organizationSeal === true);
 }

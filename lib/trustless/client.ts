@@ -86,6 +86,11 @@ export function createTrustlessClient(options: TrustlessClientOptions) {
     return { status: body.status ?? "SUCCESS", unsignedTransaction: body.unsignedTransaction };
   }
 
+  async function list(path: string, query: Query): Promise<IndexedEscrow[]> {
+    const body = await request("GET", path, { query });
+    return Array.isArray(body) ? (body as IndexedEscrow[]) : [];
+  }
+
   return {
     deployMultiRelease: (payload: DeployMultiReleasePayload) => prepare("/deployer/multi-release", payload),
     fundEscrow: (payload: FundEscrowPayload) => prepare("/escrow/multi-release/fund-escrow", payload),
@@ -102,9 +107,13 @@ export function createTrustlessClient(options: TrustlessClientOptions) {
     },
 
     /** Lee escrows del indexador; con validateOnChain los contrasta contra la red. */
-    async getEscrows(contractIds: string[], validateOnChain = true): Promise<IndexedEscrow[]> {
-      const body = await request("GET", "/helper/get-escrow-by-contract-ids", { query: { contractIds, validateOnChain } });
-      return Array.isArray(body) ? (body as IndexedEscrow[]) : [];
+    getEscrows(contractIds: string[], validateOnChain = true): Promise<IndexedEscrow[]> {
+      return list("/helper/get-escrow-by-contract-ids", { contractIds, validateOnChain });
+    },
+
+    /** Escrows en los que una cuenta ocupa un rol; opcionalmente los de una sola campaña. */
+    getEscrowsByRole(input: { role: "approver" | "serviceProvider"; roleAddress: string; engagementId?: string }): Promise<IndexedEscrow[]> {
+      return list("/helper/get-escrows-by-role", { ...input, validateOnChain: true });
     },
 
     async getBalances(addresses: string[]): Promise<EscrowBalance[]> {
