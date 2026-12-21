@@ -4,15 +4,20 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession } from "@/components/SessionProvider";
 
+// Cada rol ve solo lo suyo: la fundación no crea campañas y la organización no administra.
 const links = {
   anonymous: [
     { href: "/", label: "Inicio" },
-    { href: "/campanas/ejemplo", label: "Campaña de ejemplo" },
+    { href: "/campanas", label: "Campañas activas" },
   ],
-  admin: [{ href: "/admin", label: "Tablero de fundación" }],
+  admin: [
+    { href: "/admin", label: "Tablero de fundación" },
+    { href: "/campanas", label: "Campañas activas" },
+  ],
   organization: [
     { href: "/organizacion", label: "Mi organización" },
     { href: "/campanas/nueva", label: "Nueva campaña" },
+    { href: "/campanas", label: "Campañas activas" },
   ],
 };
 

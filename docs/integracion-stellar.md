@@ -15,6 +15,55 @@ Este documento distingue lo **comprobado** de lo **pendiente**. Nada marcado com
 | Flujo real en testnet (crear, donar, aprobar, liberar) | **Comprobado** (ver "Transacciones comprobadas") |
 | Cuentas de prueba, trustlines y USDC de testnet | **Comprobado con transacciones reales** (ver "Transacciones comprobadas") |
 | Sello en Stellar (emitir, verificar, revocar) | **Comprobado con transacciones reales** a través de las rutas `/api/seals/*` |
+| Pantallas conectadas (sello, activar recaudo, donar, aprobar, liberar) | **Comprobado con transacciones reales** usando el SDK de Varial con una extensión emulada. **Falta probar con la extensión Varial real** |
+| Registro de organización con wallet y firma del sello desde el tablero | Implementado; **sin probar con una cuenta de organización real** |
+
+## Cómo funciona en la aplicación
+
+### Wallet: Varial
+
+La wallet del reto es **Varial** (<https://varialwallet.com>), el nombre que tiene la extensión Freighter desde octubre de 2026. Se integra con su SDK oficial, `@stellar/varial-sdk` 7.0.0, en `lib/stellar/wallet.ts`. La aplicación nunca ve claves: Varial muestra cada transacción y la firma. Debe estar en la red **Testnet**.
+
+Si en Varial está activa una cuenta distinta a la que debe firmar, la aplicación lo indica antes de firmar.
+
+### Activo: USDC de prueba
+
+Donaciones, custodia y liberaciones son en **USDC de testnet**. XLM solo paga la comisión de red de cada transacción, que en Stellar es inevitable. Las campañas se definen en pesos; para la demo se usa una **equivalencia ilustrativa de 100.000 COP = 1 USDC de prueba** (`COP_PER_TEST_UNIT` en `lib/stellar/public.ts`). No es una tasa de cambio.
+
+### Roles
+
+| Rol | Puede | No puede |
+|---|---|---|
+| **Organización** | Registrar su organización con su wallet, ver y verificar su sello, crear campañas, activar su recaudo, subir evidencia | Aprobar o liberar hitos |
+| **Fundación** | Habilitar o revocar organizaciones firmando su sello, consultar campañas, revisar evidencias, aprobar y liberar hitos | Crear campañas, registrar organizaciones, subir evidencia |
+| **Donante** (sin cuenta) | Ver las campañas con recaudo activo y donar con Varial | Todo lo demás |
+
+La interfaz aplica esta separación y la red la respalda: solo la wallet de la fundación puede firmar un sello, una aprobación o una liberación, y solo una organización con sello vigente puede activar un recaudo.
+
+### Flujo
+
+1. La organización se registra indicando su wallet (`/organizacion`).
+2. La fundación la habilita desde `/admin`: firma con Varial el **Sello Renova** en Stellar y luego queda habilitada en la plataforma.
+3. La organización ve su sello verificado contra la red en `/organizacion`.
+4. La organización crea una campaña (`/campanas/nueva`). Al guardarla se le pide firmar con Varial para **activar el recaudo**: se crea el escrow. El servidor lo rechaza si el sello no está vigente en Stellar.
+5. Cualquier persona ve el recaudo en `/campanas` y dona desde `/donar/{contrato}`.
+6. La organización sube la evidencia de un hito; la fundación la revisa en `/admin`.
+7. En la página de la campaña, la fundación **aprueba el hito** y **libera sus fondos** (dos firmas). La liberación solo se ofrece cuando la evidencia fue aprobada y el contrato tiene saldo para ese hito.
+
+### Sin cambios en la base de datos
+
+El esquema actual no tiene cómo guardar el escrow de una campaña ni un historial de sellos, y no se modificó. En su lugar la red es la fuente de verdad:
+
+- **El recaudo de una campaña se busca en Trustless Work por el identificador de la campaña** (`engagementId`). Solo se acepta el escrow que la fundación controla, cuyo proveedor es la wallet de la organización y cuyos hitos pagan a esa misma wallet.
+- **El listado público** son los escrows que la fundación controla y cuya organización tiene sello vigente. Cualquiera puede crear un escrow que nombre a la fundación; por eso se exige el sello.
+- **El sello** usa una emisión fija (`SEAL_EMISSION_ID`), porque no hay dónde guardar un historial de emisiones.
+
+Consecuencias que conviene conocer:
+
+- `campaigns.escrow_contract_id` y el estado `released` de `milestones` **no se actualizan**. Lo que muestra la interfaz sobre el recaudo viene de Stellar.
+- Las campañas siguen en estado `draft` en la base de datos; el público las ve a través de su recaudo en la red, no de la tabla.
+- La wallet de una organización solo puede indicarse al registrarla. **Las organizaciones registradas antes no tienen wallet**: no pueden recibir sello ni activar recaudos hasta registrarse de nuevo.
+- Si la fundación revoca un sello, los recaudos de esa organización dejan de aparecer en el listado público y su página deja de aceptar donaciones. Los fondos ya depositados siguen en el contrato.
 
 ## Requisitos de acceso
 
@@ -36,7 +85,7 @@ Si falta alguna de las dos primeras, las rutas responden `503` con `CONFIG_MISSI
 ## La idea en palabras sencillas
 
 - Un **escrow** es una cuenta-contrato en Stellar que guarda la donación. Nadie puede sacar el dinero salvo cumpliendo las reglas con las que se creó.
-- Una **wallet** (por ejemplo Freighter) guarda la clave de una cuenta Stellar. *Firmar* es autorizar una operación con esa clave. La aplicación nunca ve las claves.
+- Una **wallet** (en este proyecto, Varial) guarda la clave de una cuenta Stellar. *Firmar* es autorizar una operación con esa clave. La aplicación nunca ve las claves.
 - **Trustless Work** ya tiene el contrato de escrow escrito. Su API no mueve dinero: solo **prepara** la transacción. Quien tiene el rol correcto la firma en su wallet y luego se envía a la red.
 
 Por eso cada operación tiene tres pasos:
@@ -158,32 +207,35 @@ Hasta que `submit` responde `confirmed`, **no ha ocurrido nada en Stellar**. Pre
 
 | Método y ruta | Cuerpo | Quién firma | Función equivalente |
 |---|---|---|---|
-| `POST /api/escrow/create` | `CreateEscrowInput` | `signer` del cuerpo | `prepareCreateEscrow(input, deps)` |
+| `POST /api/escrow/create` | `CampaignEscrowInput` | Organización (debe tener sello vigente) | `prepareCampaignEscrow(input, deps)` |
 | `POST /api/escrow/fund` | `{ contractId, donorAddress, amount }` | Donante | `prepareFundEscrow(input, deps)` |
 | `POST /api/escrow/evidence` | `{ contractId, milestoneIndex, organizationAddress, evidenceRef, status? }` | Organización | `prepareMilestoneEvidence(input, deps)` |
 | `POST /api/escrow/approve` | `{ contractId, milestoneIndex }` | Fundación | `prepareApproveMilestone(input, deps)` |
 | `POST /api/escrow/release` | `{ contractId, milestoneIndex }` | Fundación | `prepareReleaseMilestone(input, deps)` |
 | `POST /api/escrow/submit` | `{ signedXdr }` | — | `submitSignedTransaction(input, deps)` |
 | `GET /api/escrow/{contractId}` | — | — | `getEscrowState(contractId, deps)` |
+| `GET /api/escrow` | — | — | `listPublicEscrows(deps)` → `{ escrows }` |
+| `GET /api/escrow/campaign/{campaignId}?organizationAddress=` | — | — | `findCampaignEscrow(input, deps)` → `{ escrow }` (o `null`) |
 | `GET /api/escrow/transactions/{hash}` | — | — | `findTransaction(hash)` |
 
 `deps` se obtiene con `loadEscrowDeps()`, que lee las variables de entorno del servidor.
+
+`create` responde `ESCROW_REJECTED` si la organización no tiene un sello vigente en Stellar para esa wallet o si la campaña ya tiene un recaudo. `prepareCreateEscrow` sigue disponible como función de bajo nivel, sin esas comprobaciones.
 
 En `approve` y `release` el servidor usa siempre la wallet de la fundación configurada en `RENOVA_FOUNDATION_PUBLIC_KEY`; el navegador no puede indicar otra. Además el contrato rechaza cualquier firma que no sea la de ese rol.
 
 ### Tipos
 
 ```ts
-type CreateEscrowInput = {
+type CampaignEscrowInput = {
   campaignId: string;            // letras, números, - y _ (máx. 64). Público en la red
   title: string;                 // máx. 120. Público en la red
   description: string;           // máx. 500. Público en la red
-  organizationAddress: string;   // G...: reporta avances y recibe los fondos por defecto
-  signer: string;                // G...: firma y paga la creación
+  organizationId: string;        // el mismo identificador con el que se emitió su sello
+  organizationAddress: string;   // G...: firma la creación y recibe los fondos de cada hito
   milestones: Array<{
     description: string;         // máx. 200. Público en la red
     amount: string;              // "2.5" = 2.5 USDC
-    receiver?: string;           // G...: si este hito lo recibe otra cuenta
   }>;                            // entre 1 y 50
 };
 
@@ -209,6 +261,7 @@ type EscrowState = {
   network: "testnet";
   asset: { code: string; issuer: string };
   title: string;
+  description: string;
   campaignId: string;
   target: string;          // suma de los hitos
   balance: string | null;  // saldo actual del contrato
@@ -225,6 +278,10 @@ type EscrowState = {
     released: boolean;
     disputed: boolean;
   }>;
+  verification: {
+    foundationControls: boolean;       // la fundación es quien aprueba y quien libera
+    organizationSeal: boolean | null;  // la organización tiene sello vigente; null si no pudo consultarse
+  };
   explorerUrl: string;
 };
 ```
@@ -243,10 +300,13 @@ type EscrowState = {
 
 ### Límites conocidos
 
-- **Las rutas aún no verifican la sesión del usuario.** Autorizan por configuración del servidor y por la firma que exige el contrato, pero cualquiera puede pedir que se prepare una transacción. Antes de publicar, la aplicación debe exigir sesión (fundación para `approve` y `release`; organización habilitada para `create`).
+- **Las rutas no verifican la sesión del usuario.** La autorización la da la red: `create` exige un sello vigente y la firma de la wallet de la organización; `approve`, `release` y el sello exigen la firma de la fundación; donar es público. Cualquiera puede pedir que se prepare una transacción, pero no sirve sin la firma correcta.
+- **La aprobación de evidencia no se comprueba en el servidor.** La interfaz solo ofrece aprobar un hito cuando su evidencia fue aprobada, pero quien tenga la wallet de la fundación puede aprobarlo sin ese paso.
+- La evidencia se revisa en la plataforma y **no se registra en el contrato**; la ruta `evidence` existe pero las pantallas no la usan, para no pedir otra firma a la organización.
 - `submit` solo reenvía transacciones firmadas que invocan un contrato en testnet.
 - Título, descripciones, `campaignId` y `evidenceRef` quedan **públicos y permanentes** en la red. No deben contener datos personales ni rutas de archivos privados; `evidenceRef` debe ser un identificador opaco.
-- Cada consulta de estado gasta dos solicitudes del límite de 50 por minuto. No consultar en bucle.
+- Cada consulta de estado gasta una o dos solicitudes del límite de 50 por minuto de Trustless Work, compartido por todos los visitantes. No consultar en bucle.
+- Tras una operación, el indexador de Trustless Work tarda unos segundos en reflejarla; las pantallas vuelven a consultar varias veces.
 
 ## Errores
 
@@ -294,7 +354,7 @@ En la red solo quedan el identificador y el hash. Revocar elimina la entrada. No
 | `POST /api/seals/issue` | `{ organizationId, organizationAddress, emissionId }` | Fundación | `prepareSealIssue(input, deps)` |
 | `POST /api/seals/revoke` | `{ organizationId }` | Fundación | `prepareSealRevoke(input, deps)` |
 | `POST /api/seals/submit` | `{ signedXdr }` | — | `submitSealTransaction(input, deps)` |
-| `GET /api/seals/verify?organizationId=&organizationAddress=&emissionId=` | Parámetros de consulta | — | `verifySeal(input, deps)` |
+| `GET /api/seals/verify?organizationId=&organizationAddress=&emissionId=&issuance=1` | Parámetros de consulta; `issuance` es opcional | — | `verifySeal(input, deps, options)` |
 
 `deps` se obtiene con `loadSealDeps()`. `organizationId` y `emissionId` admiten letras, números, guion y guion bajo, hasta 48 caracteres (un UUID cabe).
 
@@ -322,6 +382,7 @@ type SealVerification = {
   issuer: string;      // cuenta de la fundación consultada
   dataName: string;
   issuerUrl: string;
+  issuance?: { txHash: string; issuedAt: string; explorerUrl: string };  // con issuance=1 y sello vigente
 };
 ```
 
@@ -333,10 +394,11 @@ type SealVerification = {
 
 Notas:
 
-- La aplicación debe guardar `emissionId` y la wallet usada al emitir: sin ellos no se puede verificar.
+- Para verificar hacen falta la wallet y el `emissionId` usados al emitir. La aplicación toma la wallet de la organización registrada y usa la emisión fija `SEAL_EMISSION_ID`.
+- La organización ve el resultado como un certificado en `/organizacion` (`components/stellar/SealCertificate.tsx`), que consulta la red cada vez que se abre e indica la transacción que registró el sello.
 - `submit` solo acepta una transacción con una única operación `RENOVA:*` originada por la cuenta de la fundación. Si firma otra cuenta, la red la rechaza y la ruta responde `ESCROW_REJECTED`.
 - Revocar el sello **no** cancela los escrows existentes de la organización.
-- Las rutas tampoco verifican aún la sesión; la aplicación debe exigir un administrador de la fundación antes de emitir o revocar.
+- Las rutas tampoco verifican la sesión: emitir o revocar solo tiene efecto con la firma de la wallet de la fundación.
 - Diferencia con `documento_funcional.md`: su ejemplo consulta `/accounts/{cuenta}/data/{clave}` con `encodeURIComponent`. Horizon no decodifica `%3A`, de modo que esa consulta responde `404` para cualquier clave `RENOVA:...` y todo sello parecería inexistente. La verificación implementada lee las entradas desde `/accounts/{cuenta}`.
 
 Prueba real (con la aplicación en marcha):
@@ -380,18 +442,31 @@ node --use-system-ca scripts/stellar/flujo-escrow-testnet.mjs http://localhost:3
 
 `flujo-escrow-testnet.mjs` usa las rutas HTTP igual que lo haría el navegador y firma con las cuentas de prueba en lugar de una wallet:
 
-1. Crea el escrow con tres hitos de 5, 2.5 y 2.5 USDC (ilustran $500.000, $250.000 y $250.000 COP; no son una conversión).
-2. Intenta aprobar un hito firmando con el donante y exige que la red lo rechace.
-3. Hace dos donaciones (3 y 2 USDC).
-4. La organización registra una referencia de evidencia; la fundación aprueba el hito 0.
-5. Libera el hito 0 con el escrow financiado solo hasta ese hito. Si la red lo rechaza, completa la meta y reintenta, e informa cuál de los dos casos ocurrió.
-6. Imprime el estado final, lo que recibió la organización y una tabla con el enlace de cada transacción.
+1. Comprueba que una organización sin sello no puede activar un recaudo.
+2. La fundación firma el sello de la organización de prueba y esta activa el recaudo: un escrow con tres hitos de 5, 2.5 y 2.5 USDC.
+3. Comprueba que la aplicación encuentra el recaudo por el identificador de la campaña, que aparece en el listado público y que no se permite un segundo recaudo para la misma campaña.
+4. Intenta aprobar un hito firmando con el donante y exige que la red lo rechace.
+5. Hace dos donaciones (3 y 2 USDC).
+6. La organización registra una referencia de evidencia; la fundación aprueba el hito 0.
+7. Libera el hito 0 con el escrow financiado solo hasta ese hito. Si la red lo rechaza, completa la meta y reintenta, e informa cuál de los dos casos ocurrió.
+8. Retira el sello de prueba, para que las campañas de prueba no aparezcan en el listado público.
+9. Imprime el estado final, lo que recibió la organización y una tabla con el enlace de cada transacción.
 
 Las claves `STELLAR_TEST_*_SECRET` son exclusivas de testnet, las usa solo este script y la aplicación nunca las lee. No reutilizarlas ni copiarlas a otro lugar.
 
 ### Probar desde el navegador
 
-Las transacciones de `approve` y `release` deben firmarse con la wallet cuya dirección está en `RENOVA_FOUNDATION_PUBLIC_KEY`. Para la demo hay dos opciones: poner en esa variable la dirección de la wallet real de la fundación en testnet (los escrows nuevos la usarán), o importar en Freighter la cuenta de fundación de prueba. La fundación y la organización que recibe necesitan trustline de USDC, y el donante necesita USDC de testnet.
+Hace falta la extensión Varial en la red Testnet y tres cuentas, cada una con XLM de prueba (Friendbot):
+
+| Cuenta en Varial | Requisitos |
+|---|---|
+| Fundación | Su dirección debe ser la de `RENOVA_FOUNDATION_PUBLIC_KEY`. Trustline de USDC |
+| Organización | Trustline de USDC, para recibir los fondos |
+| Donante | Trustline de USDC y saldo de USDC de testnet |
+
+Para la fundación hay dos opciones: poner en `RENOVA_FOUNDATION_PUBLIC_KEY` la dirección de su cuenta de Varial y reiniciar la aplicación, o importar en Varial la cuenta de fundación de prueba. **Cambiar esa variable cambia el emisor**: los sellos y recaudos anteriores dejan de reconocerse.
+
+Lo comprobado hasta ahora en el navegador usó el SDK real de Varial con una extensión emulada que firmaba con las cuentas de prueba. La extensión real aún no se ha probado.
 
 ## Transacciones comprobadas
 
@@ -440,6 +515,27 @@ Ejecutado con `flujo-escrow-testnet.mjs` a través de `/api/escrow/*`. Escrow: [
 Resultado: el saldo del escrow pasó de 5 a 0 USDC, el hito 0 quedó aprobado y liberado, y la organización recibió 4.985 USDC (comprobado en su cuenta en Horizon). Antes de donar, una aprobación firmada con la cuenta del donante fue rechazada por la red. La trustline de USDC de la fundación se abrió en [e722f68627b0…](https://stellar.expert/explorer/testnet/tx/e722f68627b0d0d671e689a8c2d2a68b5af47f260b1be09978a3cb73df623544).
 
 Es una ejecución de prueba con cuentas de prueba. Las pantallas de la aplicación todavía no están conectadas a estas rutas: ninguna campaña de la aplicación tiene aún un escrow real asociado.
+
+### Aplicación conectada (20 de diciembre de 2026)
+
+Recorrido completo por las rutas con el requisito del sello (`flujo-escrow-testnet.mjs`). Escrow [`CDKXDGAI…S7LO`](https://stellar.expert/explorer/testnet/contract/CDKXDGAIV5ZAMEKR2XIKLN7BEO6AZ2AWHOCK7MCUMFJG65WDZT5LS7LO):
+
+| Paso | Firma | Transacción |
+|---|---|---|
+| Sello de la organización | Fundación | [a5edc515c5b6…](https://stellar.expert/explorer/testnet/tx/a5edc515c5b65808982e28dba33ad96075de498263a0fb15aa4e7f5ccdb39616) |
+| Activar recaudo (crear escrow) | Organización | [0a80b753b7fe…](https://stellar.expert/explorer/testnet/tx/0a80b753b7feac435de375026a21f49d274fe178cae3dc3c09b45d5e674df587) |
+| Liberar hito 0 | Fundación | [12106a198544…](https://stellar.expert/explorer/testnet/tx/12106a198544fc03612a8280c75e69796295a5ccf9d10a1a4b1ff45ddc212bc0) |
+
+Antes del sello la activación fue rechazada, y un segundo recaudo para la misma campaña también.
+
+El mismo recorrido desde las pantallas, firmando a través del SDK de Varial con una extensión emulada. Escrow [`CDKQA6LE…SLUY`](https://stellar.expert/explorer/testnet/contract/CDKQA6LEARG6NGWLM4QM33UOMQU5JJLLUZ4NNQ65PNNNECP7VIKNSLUY):
+
+| Paso en pantalla | Transacción |
+|---|---|
+| Activar recaudo con Varial | [4b447453d470…](https://stellar.expert/explorer/testnet/tx/4b447453d47057634d3b80557b753b2f38ba4806a664345119ec87b172874a76) |
+| Liberar fondos del hito 1 | [b9a65bd3a2f1…](https://stellar.expert/explorer/testnet/tx/b9a65bd3a2f1910f41e44248f6dbbabc1bf1e98a30e66f0d45c78edfdafc128c) |
+
+También se comprobó en pantalla la donación de 5 USDC, la aprobación del hito, el rechazo al firmar con una cuenta distinta a la esperada y los cuatro estados del certificado del sello. Al terminar se retiró el sello de la organización de prueba ([f08a59d3fb7f…](https://stellar.expert/explorer/testnet/tx/f08a59d3fb7fd39ff0e968726242c67df3a35418f6c8788626db135d394abb1f)), por lo que estos recaudos ya no aparecen en el listado público.
 
 ## Pruebas
 

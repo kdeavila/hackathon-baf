@@ -4,15 +4,20 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/browser";
 import { campaignStatus, formatCop, organizationStatus } from "@/lib/domain/status";
+import { describeError } from "@/lib/stellar/operations";
+import { looksLikeAccount } from "@/lib/stellar/public";
+import { connectWallet } from "@/lib/stellar/wallet";
+import SealCertificate from "@/components/stellar/SealCertificate";
 import { Badge, button, Card, Empty, Field, input, Notice, Page, PageHeader } from "@/components/ui";
 
-type Organization = { id: string; name: string; status: string };
+type Organization = { id: string; name: string; status: string; wallet_address: string | null };
 type Campaign = { id: string; title: string; status: string; target_cop: number };
 
 export default function OrganizationSpace() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [name, setName] = useState("");
+  const [wallet, setWallet] = useState("");
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -22,7 +27,7 @@ export default function OrganizationSpace() {
       const supabase = createClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      const { data, error } = await supabase.from("organizations").select("id,name,status").eq("owner_user_id", user.id).order("created_at");
+      const { data, error } = await supabase.from("organizations").select("id,name,status,wallet_address").eq("owner_user_id", user.id).order("created_at");
       if (error) throw error;
       setOrganizations(data ?? []);
       const ids = (data ?? []).map((organization) => organization.id);
@@ -41,14 +46,28 @@ export default function OrganizationSpace() {
 
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
+  async function fillFromVarial() {
+    setMessage("");
+    try {
+      setWallet(await connectWallet());
+    } catch (error) {
+      setMessage(describeError(error));
+    }
+  }
+
   async function register(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!looksLikeAccount(wallet.trim())) {
+      setMessage("Indica la wallet de Stellar de la organización: una dirección pública que empieza por G. Puedes conectarla con Varial.");
+      return;
+    }
     setBusy(true);
     setMessage("");
     try {
-      const { error } = await createClient().rpc("register_organization", { p_name: name });
+      const { error } = await createClient().rpc("register_organization", { p_name: name, p_wallet_address: wallet.trim() });
       if (error) throw error;
       setName("");
+      setWallet("");
       await load();
     } catch {
       setMessage("No fue posible registrar la organización. Inténtalo de nuevo.");
@@ -64,26 +83,24 @@ export default function OrganizationSpace() {
       <PageHeader
         eyebrow="Espacio de la organización"
         title="Tu organización"
-        description="La fundación revisa cada organización y decide su habilitación. Con una organización habilitada puedes crear campañas."
+        description="La fundación revisa cada organización y firma su Sello Renova en Stellar. Con el sello vigente puedes crear campañas y activar su recaudo."
       />
       {message && <Notice tone="error">{message}</Notice>}
 
-      <Card title="Organizaciones" description="Estado de la habilitación de cada organización que registraste.">
-        {loading ? <Empty>Cargando organizaciones…</Empty> : organizations.length === 0 ? <Empty>Aún no tienes organizaciones registradas.</Empty> : (
-          <ul className="divide-y divide-line">
-            {organizations.map((organization) => {
-              const status = organizationStatus(organization.status);
-              return (
-                <li key={organization.id} className="flex flex-wrap items-center justify-between gap-4 px-6 py-5">
-                  <span className="font-semibold">{organization.name}</span>
-                  <Badge tone={status.tone}>{status.label}</Badge>
-                </li>
-              );
-            })}
-          </ul>
+      <section aria-label="Sello Renova" className="mt-8 space-y-6">
+        {loading && <p role="status" className="text-sm text-muted">Cargando organizaciones…</p>}
+        {!loading && organizations.length === 0 && (
+          <Notice>Aún no tienes organizaciones registradas. Registra la tuya al final de esta página para solicitar la habilitación.</Notice>
         )}
-      </Card>
-
+        {organizations.map((organization) => (
+          <div key={organization.id}>
+            <SealCertificate organization={organization} />
+            <p className="mt-2 text-sm text-muted">
+              Estado administrativo: <Badge tone={organizationStatus(organization.status).tone}>{organizationStatus(organization.status).label}</Badge>
+            </p>
+          </div>
+        ))}
+      </section>
       <Card
         title="Tus campañas"
         description="Borradores y campañas de tus organizaciones."
@@ -112,12 +129,16 @@ export default function OrganizationSpace() {
         )}
       </Card>
 
-      <Card title="Registrar organización" description="Al registrarla queda pendiente hasta que la fundación la revise.">
+      <Card title="Registrar organización" description="Al registrarla queda pendiente hasta que la fundación la revise y firme su sello.">
         <form onSubmit={register} className="space-y-4 p-6">
           <Field label="Nombre de la organización">
             <input required value={name} onChange={(event) => setName(event.target.value)} className={input} />
           </Field>
-          <button disabled={busy} className={button.primary}>{busy ? "Registrando…" : "Solicitar habilitación"}</button>
+          <Field label="Wallet de Stellar de la organización" hint="A esta wallet se emite el sello y llegan los fondos de cada hito, así que debe tener habilitado el activo USDC (trustline). No puede cambiarse después.">
+            <input required value={wallet} onChange={(event) => setWallet(event.target.value)} placeholder="G…" className={`${input} font-mono text-sm`} />
+          </Field>
+          <button type="button" onClick={() => void fillFromVarial()} className={button.secondary}>Usar mi wallet Varial</button>
+          <div><button disabled={busy} className={button.primary}>{busy ? "Registrando…" : "Solicitar habilitación"}</button></div>
         </form>
       </Card>
     </Page>

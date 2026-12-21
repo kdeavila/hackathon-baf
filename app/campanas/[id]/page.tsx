@@ -6,12 +6,14 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/browser";
 import { campaignStatus, formatCop, milestoneStatus } from "@/lib/domain/status";
 import EvidenceUpload from "@/components/EvidenceUpload";
+import CampaignEscrow from "@/components/stellar/CampaignEscrow";
 import { useSession } from "@/components/SessionProvider";
 import { Badge, button, Card, Notice, Page, PageHeader } from "@/components/ui";
 
 type Campaign = { title: string; description: string; target_cop: number; status: string; escrow_contract_id: string | null; organization_id: string };
 type Milestone = { id: string; position: number; description: string; amount_cop: number; status: string };
 type Evidence = { milestone_id: string; status: string; review_note: string | null; created_at: string };
+type Organization = { id: string; owner_user_id: string; wallet_address: string | null };
 
 export default function CampaignDetail() {
   const { id } = useParams<{ id: string }>();
@@ -20,6 +22,7 @@ export default function CampaignDetail() {
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [message, setMessage] = useState("Cargando campaña…");
+  const [organization, setOrganization] = useState<Organization | null>(null);
   const [isOwner, setIsOwner] = useState(false);
 
   const load = useCallback(async () => {
@@ -33,8 +36,10 @@ export default function CampaignDetail() {
       if (!campaignResult.data) { setMessage("No encontramos esta campaña o no tienes acceso."); return; }
       const { data: { user } } = await client.auth.getUser();
       if (user) {
-        const { data: organization } = await client.from("organizations").select("id").eq("id", campaignResult.data.organization_id).eq("owner_user_id", user.id).maybeSingle();
-        setIsOwner(!!organization);
+        // Solo la organización dueña y la fundación pueden leer la organización.
+        const { data: owner } = await client.from("organizations").select("id,owner_user_id,wallet_address").eq("id", campaignResult.data.organization_id).maybeSingle();
+        setOrganization(owner);
+        setIsOwner(owner?.owner_user_id === user.id);
       }
       const milestoneIds = (milestoneResult.data ?? []).map((milestone) => milestone.id);
       if (user && milestoneIds.length) {
@@ -48,6 +53,10 @@ export default function CampaignDetail() {
     } catch { setMessage("No pudimos cargar la campaña. Revisa la conexión."); }
   }, [id]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
+
+  // La fundación solo consulta, revisa y libera: nunca actúa como organización.
+  const isFoundation = session.status === "ready" && session.isAdmin;
+  const role = isFoundation ? "foundation" : isOwner ? "owner" : "viewer";
 
   const back = session.status !== "ready" ? { href: "/", label: "Volver al inicio" }
     : session.isAdmin ? { href: "/admin", label: "Volver al tablero" }
@@ -82,18 +91,19 @@ export default function CampaignDetail() {
                       <p className="font-semibold tabular-nums">{formatCop(milestone.amount_cop)}</p>
                     </div>
                     {latest?.review_note && <p className="mt-3 text-sm text-muted">Observación de la fundación: {latest.review_note}</p>}
-                    {isOwner && milestone.status === "pending" && <EvidenceUpload milestoneId={milestone.id} onSubmitted={() => void load()} />}
+                    {role === "owner" && milestone.status === "pending" && <EvidenceUpload milestoneId={milestone.id} onSubmitted={() => void load()} />}
                   </li>
                 );
               })}
             </ol>
           </Card>
 
-          <Notice tone="warning">
-            {campaign.escrow_contract_id
-              ? "La campaña tiene un escrow asociado. La consulta de sus movimientos está en desarrollo."
-              : "El escrow todavía no está configurado. Esta campaña aún no recibe donaciones."}
-          </Notice>
+          <CampaignEscrow
+            campaign={{ id, title: campaign.title, description: campaign.description }}
+            milestones={milestones}
+            organization={organization}
+            role={role}
+          />
         </>
       )}
     </Page>

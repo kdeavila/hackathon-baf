@@ -2,9 +2,9 @@ import Link from "next/link";
 import { button, Page } from "@/components/ui";
 
 const steps = [
-  { title: "La fundación habilita", text: "Fundación Reciclando Sonrisas revisa cada organización y decide si puede presentar campañas." },
-  { title: "La organización propone", text: "Una organización habilitada presenta su campaña con una meta y los hitos en que usará los recursos." },
-  { title: "Los hitos se verifican", text: "La organización entrega evidencia de cada hito y la fundación la revisa antes de autorizar un desembolso." },
+  { title: "La fundación habilita", text: "Fundación Reciclando Sonrisas revisa cada organización y firma en Stellar un Sello Renova que cualquiera puede verificar." },
+  { title: "La organización propone", text: "Con el sello vigente, la organización presenta su campaña por hitos y activa un recaudo: las donaciones quedan en custodia de un contrato." },
+  { title: "Los hitos se verifican", text: "La organización entrega evidencia de cada hito y la fundación la revisa antes de aprobar y liberar los fondos de ese hito." },
 ];
 
 export default function Home() {
@@ -18,14 +18,17 @@ export default function Home() {
           verificables.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
-          <Link href="/campanas/ejemplo" className={button.primary}>
+          <Link href="/campanas" className={button.primary}>
+            Ver campañas y donar
+          </Link>
+          <Link href="/campanas/ejemplo" className={button.secondary}>
             Explorar ejemplo de campaña
           </Link>
           <Link href="/ingresar" className={button.secondary}>
             Ingresar a mi cuenta
           </Link>
         </div>
-        <p className="mt-5 text-sm text-muted">Prototipo para Stellar testnet. Las funciones de donación aún no están disponibles.</p>
+        <p className="mt-5 text-sm text-muted">Prototipo en Stellar testnet. Las donaciones usan USDC de prueba, sin valor real, y se firman con la wallet Varial.</p>
       </section>
 
       <section aria-label="Cómo funciona" className="grid gap-px overflow-hidden rounded-xl border border-line-strong bg-line-strong sm:grid-cols-3">

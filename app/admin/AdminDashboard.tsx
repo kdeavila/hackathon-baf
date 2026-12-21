@@ -4,9 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/browser";
 import { campaignStatus, formatCop, organizationStatus } from "@/lib/domain/status";
+import { describeError, signAndSubmit, stellarApi } from "@/lib/stellar/operations";
+import { SEAL_EMISSION_ID, shortAddress } from "@/lib/stellar/public";
 import { Badge, button, Card, Empty, Field, input, Notice, Page, PageHeader, Stat } from "@/components/ui";
 
-type Organization = { id: string; name: string; status: string; created_at: string };
+type Organization = { id: string; name: string; status: string; created_at: string; wallet_address: string | null };
+type SealStatus = "valid" | "absent" | "mismatch" | "unknown";
 type Campaign = { id: string; title: string; status: string; target_cop: number; organization_id: string; escrow_contract_id: string | null };
 type Evidence = { id: string; milestone_id: string; storage_path: string; created_at: string };
 type Milestone = { id: string; description: string; campaign_id: string };
@@ -17,6 +20,12 @@ const sections = [
   { href: "#evidencias", label: "Evidencias" },
   { href: "#campanas", label: "Campañas" },
 ];
+const sealLabel: Record<SealStatus, string> = {
+  valid: "vigente",
+  absent: "sin emitir",
+  mismatch: "emitido para otra wallet",
+  unknown: "no se pudo comprobar",
+};
 const formatDate = (value: string) => new Date(value).toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric" });
 
 export default function AdminDashboard() {
@@ -24,6 +33,7 @@ export default function AdminDashboard() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
+  const [seals, setSeals] = useState<Record<string, SealStatus>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [fileUrls, setFileUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -35,7 +45,7 @@ export default function AdminDashboard() {
     try {
       const supabase = createClient();
       const [orgResult, campaignResult, evidenceResult, milestoneResult] = await Promise.all([
-        supabase.from("organizations").select("id,name,status,created_at").order("created_at", { ascending: false }),
+        supabase.from("organizations").select("id,name,status,created_at,wallet_address").order("created_at", { ascending: false }),
         supabase.from("campaigns").select("id,title,status,target_cop,organization_id,escrow_contract_id").order("created_at", { ascending: false }),
         supabase.from("evidence").select("id,milestone_id,storage_path,created_at").eq("status", "pending").order("created_at"),
         supabase.from("milestones").select("id,description,campaign_id"),
@@ -46,6 +56,13 @@ export default function AdminDashboard() {
       setEvidence(evidenceResult.data ?? []);
       setMilestones(milestoneResult.data ?? []);
       setMessage("");
+      // El estado del sello no está en la base de datos: se comprueba en Stellar.
+      const checks = await Promise.all((orgResult.data ?? []).filter((org) => org.wallet_address).map(async (org) => {
+        const query = new URLSearchParams({ organizationId: org.id, organizationAddress: org.wallet_address ?? "", emissionId: SEAL_EMISSION_ID });
+        const status = await stellarApi<{ status: SealStatus }>(`/api/seals/verify?${query}`).then((result) => result.status, () => "unknown" as const);
+        return [org.id, status] as const;
+      }));
+      setSeals(Object.fromEntries(checks));
     } catch {
       setMessage("No fue posible cargar el tablero. Comprueba la conexión y vuelve a intentarlo.");
     } finally {
@@ -55,14 +72,30 @@ export default function AdminDashboard() {
 
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
-  async function changeStatus(id: string, status: "active" | "revoked") {
-    setBusy(id);
+  /**
+   * Habilitar firma primero el sello en Stellar (si la organización tiene wallet)
+   * y luego registra la habilitación. Revocar retira el sello y después la habilitación.
+   */
+  async function changeStatus(org: Organization, status: "active" | "revoked") {
+    setBusy(org.id);
     setMessage("");
     try {
-      const { error } = await createClient().rpc("set_organization_status", { p_organization_id: id, p_status: status });
+      if (status === "active" && org.wallet_address && seals[org.id] !== "valid") {
+        await signAndSubmit("seals", "issue", { organizationId: org.id, organizationAddress: org.wallet_address, emissionId: SEAL_EMISSION_ID });
+      }
+      if (status === "revoked" && (seals[org.id] === "valid" || seals[org.id] === "mismatch")) {
+        await signAndSubmit("seals", "revoke", { organizationId: org.id });
+      }
+    } catch (error) {
+      setMessage(`El sello no cambió en Stellar, así que la habilitación tampoco. ${describeError(error)}`);
+      setBusy(null);
+      return;
+    }
+    try {
+      const { error } = await createClient().rpc("set_organization_status", { p_organization_id: org.id, p_status: status });
       if (error) throw error;
       await load();
-    } catch { setMessage("No fue posible actualizar la habilitación. Inténtalo de nuevo."); }
+    } catch { setMessage("El sello cambió en Stellar, pero no fue posible actualizar la habilitación. Inténtalo de nuevo."); }
     finally { setBusy(null); }
   }
 
@@ -97,7 +130,7 @@ export default function AdminDashboard() {
       <PageHeader
         eyebrow="Fundación Reciclando Sonrisas"
         title="Tablero de fundación"
-        description="Habilita organizaciones, revisa las evidencias de sus hitos y consulta sus campañas desde un solo lugar."
+        description="Habilita organizaciones y firma su sello, revisa las evidencias de sus hitos y consulta sus campañas. Los hitos se aprueban y liberan en la página de cada campaña."
         actions={<button onClick={() => void load()} className={button.secondary}>Actualizar datos</button>}
       />
       <nav aria-label="Secciones del tablero" className="mt-5 flex flex-wrap gap-2">
@@ -119,7 +152,7 @@ export default function AdminDashboard() {
       <Card
         id="organizaciones"
         title="Organizaciones"
-        description="Revisa sus requisitos antes de cambiar su habilitación."
+        description="Al habilitar firmarás con Varial el Sello Renova de la organización en Stellar. Revocar lo retira."
         actions={
           <label className="text-sm font-semibold">
             Estado
@@ -141,13 +174,21 @@ export default function AdminDashboard() {
                   <div>
                     <p className="font-semibold">{org.name}</p>
                     <p className="mt-1 text-sm text-muted">Registrada el {formatDate(org.created_at)}</p>
+                    <p className="mt-1 text-sm text-muted">
+                      {org.wallet_address
+                        ? `Wallet ${shortAddress(org.wallet_address)} · Sello en Stellar: ${sealLabel[seals[org.id] ?? "unknown"]}`
+                        : "Sin wallet registrada: no puede tener sello en Stellar ni activar recaudos"}
+                    </p>
                   </div>
                   <div className="flex items-center gap-3">
                     <Badge tone={status.tone}>{status.label}</Badge>
-                    {org.status !== "active" ? (
-                      <button disabled={busy !== null} onClick={() => changeStatus(org.id, "active")} className={button.primary}>{busy === org.id ? "Guardando…" : "Habilitar"}</button>
-                    ) : (
-                      <button disabled={busy !== null} onClick={() => changeStatus(org.id, "revoked")} className={button.secondary}>{busy === org.id ? "Guardando…" : "Revocar"}</button>
+                    {(org.status !== "active" || (org.wallet_address && seals[org.id] === "absent")) && (
+                      <button disabled={busy !== null} onClick={() => changeStatus(org, "active")} className={button.primary}>
+                        {busy === org.id ? "Firmando…" : !org.wallet_address ? "Habilitar sin sello" : org.status === "active" ? "Firmar sello" : "Habilitar y firmar sello"}
+                      </button>
+                    )}
+                    {org.status === "active" && (
+                      <button disabled={busy !== null} onClick={() => changeStatus(org, "revoked")} className={button.secondary}>{busy === org.id ? "Guardando…" : "Revocar"}</button>
                     )}
                   </div>
                 </li>
@@ -157,7 +198,7 @@ export default function AdminDashboard() {
         )}
       </Card>
 
-      <Card id="evidencias" title="Evidencias por revisar" description="Revisa el archivo y registra tu decisión. Aprobar no libera fondos automáticamente.">
+      <Card id="evidencias" title="Evidencias por revisar" description="Revisa el archivo y registra tu decisión. Aprobar la evidencia no libera fondos: después aprueba y libera el hito en la página de la campaña.">
         {loading ? <Empty>Cargando evidencias…</Empty> : evidence.length === 0 ? <Empty>No hay evidencias pendientes.</Empty> : (
           <ul className="divide-y divide-line">
             {evidence.map((item) => {
@@ -167,7 +208,9 @@ export default function AdminDashboard() {
                 <li key={item.id} className="space-y-4 p-6">
                   <div>
                     <p className="font-semibold">{milestone?.description ?? "Hito"}</p>
-                    <p className="mt-1 text-sm text-muted">{campaign?.title ?? "Campaña"} · Enviada el {formatDate(item.created_at)}</p>
+                    <p className="mt-1 text-sm text-muted">
+                      {campaign ? <Link href={`/campanas/${campaign.id}`} className={button.link}>{campaign.title}</Link> : "Campaña"} · Enviada el {formatDate(item.created_at)}
+                    </p>
                   </div>
                   <div className="flex flex-wrap gap-4">
                     {fileUrls[item.id] && <a href={fileUrls[item.id]} target="_blank" rel="noopener noreferrer" className={button.link}>Abrir archivo privado</a>}
@@ -187,7 +230,7 @@ export default function AdminDashboard() {
         )}
       </Card>
 
-      <Card id="campanas" title="Campañas" description="Proyectos registrados por las organizaciones.">
+      <Card id="campanas" title="Campañas" description="Abre una campaña para ver su recaudo en Stellar y aprobar o liberar sus hitos.">
         {loading ? <Empty>Cargando campañas…</Empty> : campaigns.length === 0 ? <Empty>Todavía no hay campañas registradas.</Empty> : (
           <ul className="divide-y divide-line">
             {campaigns.map((campaign) => (
@@ -198,7 +241,7 @@ export default function AdminDashboard() {
                 </div>
                 <div className="text-right">
                   <p className="font-semibold tabular-nums">{formatCop(campaign.target_cop)}</p>
-                  <p className="mt-1 text-xs text-muted">{campaign.escrow_contract_id ? "Escrow asociado" : "Escrow pendiente"}</p>
+                  <Link href={`/campanas/${campaign.id}`} className="mt-1 inline-block text-xs font-semibold text-emerald-800 underline underline-offset-4">Ver recaudo e hitos</Link>
                 </div>
               </li>
             ))}
@@ -207,7 +250,7 @@ export default function AdminDashboard() {
       </Card>
 
       <p className="mt-6 text-xs leading-5 text-muted">
-        Los valores provienen de los registros de la plataforma. Las donaciones y liberaciones se mostrarán cuando la integración de Stellar esté conectada.
+        Las organizaciones, campañas y evidencias provienen de los registros de la plataforma. Los sellos, donaciones y liberaciones se leen de Stellar testnet.
       </p>
     </Page>
   );

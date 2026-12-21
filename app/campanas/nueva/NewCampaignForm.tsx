@@ -59,7 +59,8 @@ export default function NewCampaignForm() {
         p_milestones: campaign.milestones.map((m) => ({ description: m.description, amount_cop: m.amount })),
       });
       if (error || !data) throw error ?? new Error("No se recibió la campaña");
-      router.push(`/campanas/${data}`);
+      // La campaña queda guardada; en su página se activa de inmediato el recaudo con Varial.
+      router.push(`/campanas/${data}?activar=1`);
     } catch { setMessage("No fue posible guardar la campaña. Comprueba la habilitación e inténtalo de nuevo."); }
     finally { setBusy(false); }
   }
@@ -82,7 +83,7 @@ export default function NewCampaignForm() {
       <PageHeader
         eyebrow="Espacio de la organización"
         title="Preparar una campaña"
-        description="Crea un borrador para tu organización. La financiación y el escrow se configurarán después."
+        description="Define la meta y los hitos. Al guardar te pediremos firmar con Varial para activar el recaudo en Stellar."
       />
       {message && <Notice tone="warning">{message}</Notice>}
 
@@ -137,7 +138,7 @@ export default function NewCampaignForm() {
             })}</ul>
           </Notice>
         )}
-        <button disabled={busy || !organizationId} className={`${button.primary} mt-6`} type="submit">{busy ? "Guardando…" : "Guardar borrador"}</button>
+        <button disabled={busy || !organizationId} className={`${button.primary} mt-6`} type="submit">{busy ? "Guardando…" : "Guardar y activar recaudo"}</button>
       </form>
     </Page>
   );
