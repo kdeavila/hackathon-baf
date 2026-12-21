@@ -18,6 +18,7 @@ export default function OrganizationSpace() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [name, setName] = useState("");
   const [wallet, setWallet] = useState("");
+  const [formMessage, setFormMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,22 +48,22 @@ export default function OrganizationSpace() {
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   async function fillFromVarial() {
-    setMessage("");
+    setFormMessage("");
     try {
       setWallet(await connectWallet());
     } catch (error) {
-      setMessage(describeError(error));
+      setFormMessage(describeError(error));
     }
   }
 
   async function register(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!looksLikeAccount(wallet.trim())) {
-      setMessage("Indica la wallet de Stellar de la organización: una dirección pública que empieza por G. Puedes conectarla con Varial.");
+      setFormMessage("Escribe la dirección pública de la wallet: 56 caracteres que empiezan por G. Cópiala desde Varial o usa el botón \"Usar mi wallet Varial\".");
       return;
     }
     setBusy(true);
-    setMessage("");
+    setFormMessage("");
     try {
       const { error } = await createClient().rpc("register_organization", { p_name: name, p_wallet_address: wallet.trim() });
       if (error) throw error;
@@ -70,7 +71,7 @@ export default function OrganizationSpace() {
       setWallet("");
       await load();
     } catch {
-      setMessage("No fue posible registrar la organización. Inténtalo de nuevo.");
+      setFormMessage("No fue posible registrar la organización. Inténtalo de nuevo.");
     } finally {
       setBusy(false);
     }
@@ -139,6 +140,7 @@ export default function OrganizationSpace() {
           </Field>
           <button type="button" onClick={() => void fillFromVarial()} className={button.secondary}>Usar mi wallet Varial</button>
           <div><button disabled={busy} className={button.primary}>{busy ? "Registrando…" : "Solicitar habilitación"}</button></div>
+          {formMessage && <Notice tone="error">{formMessage}</Notice>}
         </form>
       </Card>
     </Page>
